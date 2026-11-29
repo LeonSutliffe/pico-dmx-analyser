@@ -26,7 +26,7 @@ static uint8_t stream_mask = STREAM_DEFAULT;
 static bool term_on = false, bias_on = false;
 static bool was_connected = false;
 static uint32_t last_status_ms = 0;
-static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080;  // edges, ADC, RDM tx, relays, invert, generator, playback, EDGES16
+static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080 | 0x0100 | 0x0200;  // edges, ADC, RDM tx, relays, invert, generator, playback, EDGES16, SEND_FRAME, SET_DECODER
 static uint32_t last_gen_status_ms = 0;
 static uint32_t last_play_status_ms = 0;
 static uint8_t play_esc = 0;          // PLAY_RUNS escape entries still to come
@@ -240,11 +240,38 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       if (g_tx.send_pending) { proto_log("SEND_RDM: still sending the previous packet"); break; }
       memcpy(g_tx.send_buf, p + 1, n - 1);   // p[0] = flags (reply is captured as a normal PACKET)
       g_tx.send_len = n - 1;
+      g_tx.send_raw = false;
       g_tx.send_pending = true;
       wait_core1(g_tx.send_pending);
       if (g_tx.send_pending) proto_log("SEND_RDM: timed out");
       else if (g_tx.send_result == 1) proto_log("SEND_RDM refused: generator is running");
       else if (g_tx.send_result == 2) proto_log("SEND_RDM: bad length");
+      break;
+    case CMD_SEND_FRAME: {
+      if (n < sizeof(SendFrameHdr)) { proto_log("SEND_FRAME: need a %u-byte header", (unsigned)sizeof(SendFrameHdr)); break; }
+      if (g_tx.send_pending) { proto_log("SEND_FRAME: still sending the previous frame"); break; }
+      SendFrameHdr h;
+      memcpy(&h, p, sizeof(h));
+      size_t dn = n - sizeof(h);
+      if (h.n < dn) dn = h.n;
+      if (dn == 0 || dn > sizeof(g_tx.send_buf)) { proto_log("SEND_FRAME: 1..%u data bytes", (unsigned)sizeof(g_tx.send_buf)); break; }
+      memcpy(&g_tx.frame, &h, sizeof(h));
+      memcpy(g_tx.send_buf, p + sizeof(h), dn);
+      g_tx.send_len = dn;
+      g_tx.send_raw = true;
+      g_tx.send_pending = true;
+      wait_core1(g_tx.send_pending);
+      if (g_tx.send_pending) proto_log("SEND_FRAME: timed out");
+      else if (g_tx.send_result == 1) proto_log("SEND_FRAME refused: generator or playback is running");
+      break;
+    }
+    case CMD_SET_DECODER:
+      if (n < sizeof(DecoderFormat)) { proto_log("SET_DECODER: need %u bytes", (unsigned)sizeof(DecoderFormat)); break; }
+      memcpy(&g_tx.fmt, p, sizeof(DecoderFormat));
+      g_tx.fmt_pending = true;
+      wait_core1(g_tx.fmt_pending);
+      if (!g_tx.fmt_ok) proto_log("SET_DECODER: format not supported (5-8 data bits, parity 0-2, 1-2 stop bits, 1 kbit/s to 1 Mbit/s)");
+      send_status();
       break;
     case CMD_GEN_CONFIG:
       if (n < sizeof(GenConfig)) { proto_log("GEN_CONFIG: need %u bytes", (unsigned)sizeof(GenConfig)); break; }

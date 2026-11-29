@@ -1,7 +1,7 @@
 # DMX analyser firmware (RP2350-Zero, rev K board)
 
-Version 0.3.0. Analyser, plus a DMX fault generator, a fake RDM responder and
-playback of recordings, for testing other testers and fixtures. It only transmits when the PC app
+Version 0.4.0. Analyser, plus a DMX fault generator / live console, a fake RDM
+responder, playback of recordings and tools for investigating other protocols. It only transmits when the PC app
 asks it to.
 
 ## What it does
@@ -67,11 +67,28 @@ It needs about 0.55 ms of mark per reading, so back-to-back packets can't be che
 The USB protocol is in `../protocol/USB_PROTOCOL.md` (COBS frames with CRC over
 USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
 
+### Protocol investigation (firmware 0.4)
+
+- The decoder's serial format can be changed (bit rate from 1 kbit/s to
+  1 Mbit/s, 5-8 data bits, parity, stop bits), and packets can be split on idle
+  gaps for protocols without breaks. Parity errors are flagged.
+- SEND_FRAME sends any bytes in any format (break or none, inverted output,
+  gaps between slots) and then listens; each reply shows up as its own packet.
+- Raw EDGES16 can run alongside decoded packets for a bit-exact view.
+
+### Live console and firmware updates
+
+- The live console in the PC app drives the generator and updates levels as the
+  faders move.
+- GitHub builds `DMXAnalyser.uf2` on every change (workflow `Build firmware`,
+  artifact `firmware-uf2`); the PC app bundles it and updates the board in one click.
+
 ## Files
 
 | file | job |
 |---|---|
 | `DMXAnalyser/DMXAnalyser.ino` | setup, USB commands and streaming (core 0), starts capture on core 1 |
+| `DMXAnalyser/version.h` | firmware version (read by the app build too) |
 | `DMXAnalyser/config.h` | pins and settings. Swap `PIN_DMX_TX`/`PIN_DMX_RX` here if no data ever decodes |
 | `DMXAnalyser/capture.cpp` | PIO program, DMA ring, feeds the decoder |
 | `DMXAnalyser/decoder.cpp` | DMX/RDM decoding and timing, no Pico code (tested on a PC) |

@@ -200,6 +200,48 @@ int main() {
     }
   }
 
+  // Protocol investigation: a 115200 8E1 frame (no break) with a parity error
+  // on one byte, then a reply 500 us later; the decoder splits on the gap.
+  {
+    DecoderFormat f{}; f.bit_ps = 8680556; f.data_bits = 8; f.parity = 1; f.stop_bits = 1; f.split_us = 200;
+    CHECK(d.set_format(f), "set 8E1");
+    got.clear();
+    uint8_t q[5] = {0x01, 0x03, 0x00, 0x10, 0xC5};
+    uint8_t a[3] = {0x01, 0x83, 0x02};
+    TxRunBuf tx; tx.begin(words, 20000, HZ);
+    tx.add_ns(true, 100000);
+    TxPacketSpec p; p.no_break = true; p.bit_ps = f.bit_ps; p.stop_bits = 1; p.parity = 1; p.slots = q; p.n = 5;
+    tx_build_packet(tx, p);
+    tx.add_ns(true, 500000);
+    p.slots = a; p.n = 3; p.parity = 2;  // wrong parity in the reply
+    tx_build_packet(tx, p);
+    tx.add_ns(true, 1000);
+    tx.finish();
+    for (uint32_t i = 0; i < tx.n; i++) d.feed(TxRunBuf::word_level(words[i]), TxRunBuf::word_ticks(words[i]));
+    d.flush(true);
+    CHECK(got.size() == 2, "8E1: %zu packets", got.size());
+    if (got.size() == 2) {
+      CHECK(got[0].h.slot_count == 5 && memcmp(got[0].slots, q, 5) == 0 && !(got[0].h.flags & (PF_PARITY_ERROR | PF_FRAMING_ERROR)), "request %04x", got[0].h.flags);
+      CHECK(got[1].h.slot_count == 3 && memcmp(got[1].slots, a, 3) == 0 && (got[1].h.flags & PF_PARITY_ERROR), "reply %04x", got[1].h.flags);
+      CHECK(near(got[0].h.bit_ps, 8680556, 20000), "bit %u", got[0].h.bit_ps);
+      double gap = (got[1].h.t_start_ns - got[0].h.t_start_ns - got[0].h.length_ns) / 1000.0;
+      CHECK(near(gap, 500, 1), "reply gap %.2f", gap);
+    }
+    // 7 data bits, odd parity, 2 stop bits at 9600
+    DecoderFormat f7{}; f7.bit_ps = 104166667; f7.data_bits = 7; f7.parity = 2; f7.stop_bits = 2;
+    CHECK(d.set_format(f7), "set 7O2");
+    got.clear();
+    uint8_t m[4] = {'H', 'i', 0x7F, 0x00};
+    tx.begin(words, 20000, HZ); tx.add_ns(true, 5000000);
+    TxPacketSpec p7; p7.no_break = true; p7.bit_ps = f7.bit_ps; p7.data_bits = 7; p7.parity = 2; p7.slots = m; p7.n = 4;
+    tx_build_packet(tx, p7); tx.add_ns(true, 5000000); tx.finish();
+    for (uint32_t i = 0; i < tx.n; i++) d.feed(TxRunBuf::word_level(words[i]), TxRunBuf::word_ticks(words[i]));
+    d.flush(true);
+    CHECK(got.size() == 1 && got[0].h.slot_count == 4 && memcmp(got[0].slots, m, 4) == 0 && got[0].h.flags == (PF_NO_BREAK | PF_END_IDLE), "7O2 %zu", got.size());
+    // back to DMX
+    CHECK(d.set_format(DecoderFormat{}), "back to DMX");
+  }
+
   printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);
   return fails ? 1 : 0;
 }

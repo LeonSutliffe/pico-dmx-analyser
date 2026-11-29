@@ -74,7 +74,12 @@ void tx_build_packet(TxRunBuf &tx, const TxPacketSpec &p) {
   for (uint16_t i = 0; i < p.n; i++) {
     uint8_t b = p.slots[i];
     tx.add_ps(false, bit);                                  // start bit
-    for (int k = 0; k < 8; k++) tx.add_ps((b >> k) & 1, bit);
+    for (int k = 0; k < p.data_bits; k++) tx.add_ps((b >> k) & 1, bit);
+    if (p.parity) {
+      uint8_t ones = (uint8_t)__builtin_popcount(b & ((1u << p.data_bits) - 1));
+      bool par = p.parity == 1 ? (ones & 1) : !(ones & 1);   // makes the total even / odd
+      tx.add_ps(par, bit);
+    }
     bool stop_level = (i != p.fe_slot);
     for (int s = 0; s < p.stop_bits; s++) tx.add_ps(stop_level, bit);
     if (i == p.cut_after) {

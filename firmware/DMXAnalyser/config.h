@@ -2,9 +2,7 @@
 // (Waveshare RP2350-Zero + MAX3485 module + ADS1015 board).
 #pragma once
 
-#define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 3
-#define FW_VERSION_PATCH 0
+#include "version.h"
 #define PROTO_VERSION    1
 #define BOARD_NAME       "RP2350-Zero revK"
 

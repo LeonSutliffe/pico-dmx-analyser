@@ -54,14 +54,27 @@ extern Shared g_shared;
 
 #define TX_WIN_N 8
 
+// SEND_FRAME (0x96) header, "<BIIIHHH"
+struct __attribute__((packed)) SendFrameHdr {
+  uint8_t flags;
+  uint32_t break_ns, mab_ns, bit_ps;
+  uint16_t interslot_us, listen_ms, n;
+};
+enum : uint8_t {
+  SF_NO_BREAK = 1 << 0, SF_INVERT = 1 << 1, SF_PARITY_EVEN = 1 << 2, SF_PARITY_ODD = 1 << 3,
+  SF_ONE_STOP = 1 << 4, SF_SEVEN_BITS = 1 << 5,
+};
+
 // Generator / fake responder / playback requests from core 0, applied by core 1
 struct TxShared {
   volatile bool cfg_pending;
   GenConfig cfg;
   volatile bool resp_pending;
   RdmResponderConfig resp;
-  volatile bool send_pending;      // SEND_RDM
-  uint8_t send_buf[260];
+  volatile bool send_pending;      // SEND_RDM or SEND_FRAME
+  bool send_raw;                   // SEND_FRAME: use `frame`
+  SendFrameHdr frame;
+  uint8_t send_buf[600];
   volatile uint16_t send_len;
   volatile uint8_t send_result;    // 0 sent, 1 busy (generator running), 2 bad length
   // state reported back
@@ -72,6 +85,9 @@ struct TxShared {
   // Times (uptime us) when the transmitter holds the line at mark, for the
   // line monitor. Generator: slots 0/1 (packet playing now and the next one).
   // Playback: slots 2..7 in rotation (long marks found in the replayed runs).
+  volatile bool fmt_pending;       // SET_DECODER
+  DecoderFormat fmt;
+  volatile bool fmt_ok;
   volatile uint8_t playing;        // playback active (buffering, playing or paused)
   volatile uint32_t win_seq;       // odd while core 1 is writing
   uint64_t win_from_us[TX_WIN_N], win_until_us[TX_WIN_N];

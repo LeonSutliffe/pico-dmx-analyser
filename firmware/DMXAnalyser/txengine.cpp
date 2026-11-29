@@ -119,16 +119,11 @@ static void echo(const uint8_t *slots, uint16_t n, bool no_break, uint32_t brk_n
 
 // Send one packet, blocking until it has left the pin. EN is raised and
 // dropped around it unless the generator holds the line.
-static void send_once(const uint8_t *slots, uint16_t n, bool no_break, uint64_t start_at_us) {
-  const uint32_t brk = 176000, mab = 12000;
+// Send one packet, blocking until it has left the pin. EN is raised and
+// dropped around it. `invert` swaps the output polarity (A/B reversed).
+static void send_spec(const TxPacketSpec &p, bool invert, uint64_t start_at_us) {
   TxRunBuf tx;
   tx.begin(txbuf[0], TXBUF_WORDS, hz);
-  TxPacketSpec p;
-  p.no_break = no_break;
-  p.break_ns = brk;
-  p.mab_ns = mab;
-  p.slots = slots;
-  p.n = n;
   tx.add_ns(true, 4000);        // 4 us of mark once the driver is on
   tx_build_packet(tx, p);
   tx.add_ns(true, 4000);        // and after the last stop bit
@@ -137,6 +132,7 @@ static void send_once(const uint8_t *slots, uint16_t n, bool no_break, uint64_t 
 
   while (time_us_64() + 4 < start_at_us) tight_loop_contents();
   pio_sm_set_enabled(pio, sm, false);
+  if (invert) gpio_set_outover(PIN_DMX_TX, GPIO_OVERRIDE_INVERT);
   en(true);
   dma_play(txbuf[0], tx.n);
   uint64_t t0 = time_us_64();
@@ -144,8 +140,22 @@ static void send_once(const uint8_t *slots, uint16_t n, bool no_break, uint64_t 
   uint64_t timeout = t0 + len_ps / 1000000 + 2000;
   while (!tx_done() && time_us_64() < timeout) tight_loop_contents();
   en(false);
-  echo(slots, n, no_break, brk, mab, t0 + 4, len_ps);
+  if (invert) gpio_set_outover(PIN_DMX_TX, GPIO_OVERRIDE_NORMAL);
+  echo(p.slots, p.n, p.no_break, p.break_ns, p.mab_ns, t0 + 4, len_ps);
 }
+
+static void send_once(const uint8_t *slots, uint16_t n, bool no_break, uint64_t start_at_us) {
+  TxPacketSpec p;
+  p.no_break = no_break;
+  p.break_ns = 176000;
+  p.mab_ns = 12000;
+  p.slots = slots;
+  p.n = n;
+  send_spec(p, false, start_at_us);
+}
+
+static uint64_t listen_until_us = 0;
+uint64_t txe_listen_until_us() { return listen_until_us; }
 
 bool txe_begin() {
   hz = g_shared.tick_hz;
@@ -495,9 +505,27 @@ void txe_poll() {
     if (state != ST_IDLE) g_tx.send_result = 1;
     else if (n == 0 || n > sizeof(g_tx.send_buf)) g_tx.send_result = 2;
     else {
-      static uint8_t buf[260];
+      static uint8_t buf[sizeof(g_tx.send_buf)];
       memcpy(buf, (const void *)g_tx.send_buf, n);
-      send_once(buf, n, false, 0);
+      if (!g_tx.send_raw) {
+        send_once(buf, n, false, 0);
+      } else {
+        // SEND_FRAME: any serial format, for probing other protocols
+        const SendFrameHdr &f = g_tx.frame;
+        TxPacketSpec p;
+        p.no_break = f.flags & SF_NO_BREAK;
+        p.break_ns = f.break_ns;
+        p.mab_ns = f.mab_ns;
+        p.bit_ps = f.bit_ps ? f.bit_ps : 4000000;
+        p.interslot_ns = (uint32_t)f.interslot_us * 1000u;
+        p.stop_bits = (f.flags & SF_ONE_STOP) ? 1 : 2;
+        p.data_bits = (f.flags & SF_SEVEN_BITS) ? 7 : 8;
+        p.parity = (f.flags & SF_PARITY_EVEN) ? 1 : (f.flags & SF_PARITY_ODD) ? 2 : 0;
+        p.slots = buf;
+        p.n = n;
+        send_spec(p, f.flags & SF_INVERT, 0);
+        listen_until_us = time_us_64() + (uint64_t)f.listen_ms * 1000u;
+      }
       g_tx.send_result = 0;
     }
     g_tx.send_pending = false;

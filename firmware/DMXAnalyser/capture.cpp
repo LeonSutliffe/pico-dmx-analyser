@@ -39,6 +39,8 @@ static bool flushed = true;
 static uint32_t last_stats_ms = 0;
 static uint64_t last_word_us = 0;
 static bool in_fast_flush = false;
+static uint64_t listen_flush_us = 132;  // 3 slot times
+static uint64_t split_us = 0;
 
 static EdgeBlock *edge_cur = nullptr;
 static uint32_t edge_pending_drop = 0;
@@ -181,6 +183,17 @@ void capture_poll() {
     g_shared.invert = inv;
     g_shared.req_reset_stats = true;  // old counters describe the other polarity
   }
+  if (g_tx.fmt_pending) {
+    DecoderFormat f;
+    memcpy(&f, (const void *)&g_tx.fmt, sizeof(f));
+    g_tx.fmt_ok = decoder.set_format(f);
+    const DecoderFormat &a = decoder.format();
+    uint64_t slot_us = (uint64_t)a.bit_ps * (1 + a.data_bits + (a.parity ? 1 : 0) + a.stop_bits) / 1000000;
+    listen_flush_us = slot_us * 3 > 40 ? slot_us * 3 : 40;
+    split_us = a.split_us;
+    flushed = true;
+    g_tx.fmt_pending = false;
+  }
   if (g_shared.req_reset_stats) {
     g_shared.req_reset_stats = false;
     decoder.reset();
@@ -224,10 +237,14 @@ void capture_poll() {
     g_shared.edge_seen = true;
     g_shared.last_edge_ms = now;
     flushed = false;
-  } else if (!flushed && !last_level_high && txe_responder_listening() &&
-             decoder.open_start_code() == 0xCC && time_us_64() - last_word_us > 40) {
-    // Fake responder: an RDM request has to be answered within 2 ms, so
-    // finish it as soon as the line has been at mark for 40 us.
+  } else if (!flushed && !last_level_high && decoder.packet_open() &&
+             ((txe_responder_listening() && decoder.open_start_code() == 0xCC &&
+               time_us_64() - last_word_us > 40) ||
+              (time_us_64() < txe_listen_until_us() && time_us_64() - last_word_us > listen_flush_us) ||
+              (split_us && time_us_64() - last_word_us > split_us))) {
+    // Finish the packet as soon as the line has been at mark for a short
+    // while: the fake responder must answer an RDM request within 2 ms, and
+    // replies to SEND_FRAME (or packets split on gaps) should show up promptly.
     in_fast_flush = true;
     decoder.flush(true);
     in_fast_flush = false;
