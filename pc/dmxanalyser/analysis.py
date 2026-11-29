@@ -236,6 +236,10 @@ class Analyzer:
         if self.last_rx_pc is None:
             return
         gap = pc_time - self.last_rx_pc
+        if self.gen_status is not None and self.gen_status.running:
+            self.signal = False
+            self.last_rx_pc = pc_time
+            return
         if gap > 1.25:
             if self.signal:
                 self.signal = False
@@ -254,12 +258,16 @@ class Analyzer:
         self.total_packets += 1
         self.signal = True
         self.lost_reported = False
-        if self.last_seq is not None and p.seq != (self.last_seq + 1) & 0xFFFFFFFF:
+        own = bool(p.flags & P.F_TX_OWN) or p.seq == P.SEQ_TX_OWN
+        if own:
+            pass
+        elif self.last_seq is not None and p.seq != (self.last_seq + 1) & 0xFFFFFFFF:
             lost = (p.seq - self.last_seq - 1) & 0xFFFFFFFF
             if lost < 1_000_000:
                 self.issue("seq_gap", WARNING, "Analyser skipped packets",
                            f"{lost} packet(s) not delivered over USB", t)
-        self.last_seq = p.seq
+        if not own:
+            self.last_seq = p.seq
         if self.pending is not None and not p.flags & P.F_NO_BREAK:
             is_resp = p.start_code == R.SC_RDM and len(p.data) > 20 and p.data[20] & 1
             if not is_resp or p.t_us - self.pending.end_us > RDM_CONTROLLER_TIMEOUT * 4:

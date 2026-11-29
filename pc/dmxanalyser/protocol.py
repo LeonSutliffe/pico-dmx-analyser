@@ -405,16 +405,27 @@ class GenStatus:
     packets_sent: int
     faults_sent: int
     rdm_replies: int
+    rdm_requests: int = 0
+    responder_on: int = 0
+    muted: int = 0
+    identify: int = 0
 
-    FMT = "<BBIII"
+    FMT = "<BBIIIIBBB"
 
     @classmethod
     def decode(cls, p: bytes) -> "GenStatus":
+        if len(p) < struct.calcsize(cls.FMT):      # early draft layout
+            return cls(*struct.unpack_from("<BBIII", p))
         return cls(*struct.unpack_from(cls.FMT, p))
 
     def encode(self) -> bytes:
         return struct.pack(self.FMT, self.running, self.refused, self.packets_sent,
-                           self.faults_sent, self.rdm_replies)
+                           self.faults_sent, self.rdm_replies, self.rdm_requests,
+                           self.responder_on, self.muted, self.identify)
+
+
+CAP_GENERATOR = 1 << 5
+SEQ_TX_OWN = 0xFFFFFFFF
 
 
 DECODERS = {

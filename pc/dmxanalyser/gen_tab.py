@@ -64,8 +64,10 @@ class GeneratorTab(QWidget):
         root = QVBoxLayout(self)
         warn = QLabel("The analyser becomes a DMX source. Only connect it to the device under test, "
                       "never to a line that already has a controller (unless you are deliberately "
-                      "testing two sources, which needs 'Allow on a busy line'). The analyser keeps "
-                      "measuring its own output, so the other tabs show what is being sent.")
+                      "testing two sources, which needs 'Allow on a busy line'). While sending, the "
+                      "analyser can't listen to the line (one RS-485 chip does both), so the other "
+                      "tabs go quiet; progress shows here. The fake RDM device only works while the "
+                      "generator is stopped.")
         warn.setWordWrap(True)
         warn.setStyleSheet("color: #b36b00")
         root.addWidget(warn)
@@ -212,6 +214,11 @@ class GeneratorTab(QWidget):
         self._update_info()
 
     # ------------------------------------------------------------ helpers
+    def set_supported(self, ok: bool):
+        if not ok:
+            self.set_connected(False)
+            self.status.setText("This analyser's firmware has no generator. Update the firmware.")
+
     def set_connected(self, on: bool):
         self.setEnabled(on)
         if not on:
@@ -388,7 +395,11 @@ class GeneratorTab(QWidget):
             txt = "Refused: the analyser rejected these settings"
         else:
             txt = (f"{'Sending' if gs.running else 'Stopped'}   packets {gs.packets_sent:,}   "
-                   f"faults {gs.faults_sent:,}   RDM replies {gs.rdm_replies:,}")
+                   f"faults {gs.faults_sent:,}")
+            if gs.responder_on:
+                txt += (f"   |   fake RDM device: {gs.rdm_requests:,} requests, "
+                        f"{gs.rdm_replies:,} replies" + (", muted" if gs.muted else "") +
+                        (", IDENTIFY on" if gs.identify else ""))
             if self.running and not gs.running and self.mode.currentIndex() == 1:
                 self.btn_run.setChecked(False)
         self.status.setText(txt)

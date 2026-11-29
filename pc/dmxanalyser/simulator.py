@@ -21,7 +21,10 @@ SLOT_NS = 11 * BIT_NS
 
 
 class Simulator:
-    def __init__(self, faults: bool = True, seed: int = 1):
+    def __init__(self, faults: bool = True, seed: int = 1, loopback: bool = False):
+        # loopback=True: pretend a second receiver watches the generator output (tests only;
+        # the real analyser can't listen while it transmits)
+        self.loopback = loopback
         self.rng = random.Random(seed)
         self.faults = faults
         self.t_ns = 1_000_000_000
@@ -39,7 +42,7 @@ class Simulator:
         self.packets = 0
         self.framing = 0
         self.out = bytearray()
-        self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b11011, "Simulator"))
+        self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b111011, "Simulator"))
         self.decoder = P.FrameDecoder()
         self.gen = P.GenConfig()
         self.gen_levels = bytearray(513)
@@ -54,7 +57,7 @@ class Simulator:
     def write(self, data: bytes):
         for typ, pl in self.decoder.feed(data):
             if typ == P.CMD_GET_INFO:
-                self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b11011, "Simulator"))
+                self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b111011, "Simulator"))
                 self._status()
             elif typ == P.CMD_SET_RELAYS and len(pl) >= 2:
                 self.term, self.bias = bool(pl[0]), bool(pl[1])
@@ -275,7 +278,8 @@ class Simulator:
     def _gen_status(self):
         g = self.gen
         self.out += P.encode_message(P.GenStatus(1 if g.run & 0x7F else 0, 0, self.gen_sent,
-                                                 self.gen_faults, self.rdm_replies))
+                                                 self.gen_faults, self.rdm_replies,
+                                                 self.rdm_replies, self.gen_rdm.enable, 0, 0))
 
     def _gen_packet(self):
         """What the analyser's own receiver would measure from its generator output."""
@@ -324,7 +328,7 @@ class Simulator:
         if len(data) > 513:
             flags |= P.F_TRUNCATED
         start = self.t_ns
-        if fault != 3:
+        if fault != 3 and self.loopback:
             self._emit_packet(bytes(data[:513]), brk, mab, flags=flags, gap=gap,
                               framing_errors=fe, err_slot=es, glitches=gl,
                               bit_ns=bit_ps / 1000)

@@ -95,7 +95,7 @@ def test_log_roundtrip(tmp_path):
 
 
 def run_gen(cfg, seconds=3.0, rdm_cfg=None):
-    sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+    sim, an, dec = Simulator(faults=False, loopback=True), Analyzer(), P.FrameDecoder()
     if rdm_cfg is not None:
         sim.write(P.cmd_gen_rdm(rdm_cfg))
     sim.write(P.cmd_gen_levels(1, bytes(range(256)) * 2))
@@ -157,3 +157,23 @@ def test_fake_rdm_device_late():
             an.feed(P.decode_message(typ, pl), t)
     assert rc.uid in an.devices and an.devices[rc.uid].label == "Fake"
     assert "rdm_late" in an.issues
+
+
+def test_gen_without_loopback_is_silent():
+    sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+    sim.write(P.cmd_gen_config(P.GenConfig(run=1)))
+    t = 0.0
+    while t < 3:
+        sim.advance(0.05)
+        t += 0.05
+        for typ, pl in dec.feed(sim.read()):
+            an.feed(P.decode_message(typ, pl), t)
+        an.tick(t)
+    assert an.total_packets == 0 and sim.gen_sent > 100
+    assert "los" not in an.issues
+    assert an.gen_status.running and an.gen_status.packets_sent > 0
+
+
+def test_gen_status_layout():
+    g = P.GenStatus(1, 0, 5, 1, 2, 3, 1, 0, 1)
+    assert len(g.encode()) == 21 and P.GenStatus.decode(g.encode()) == g

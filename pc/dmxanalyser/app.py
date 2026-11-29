@@ -640,6 +640,7 @@ class MainWindow(QMainWindow):
             if isinstance(msg, P.Hello):
                 self.log(f"Analyser: {msg.board}, firmware {'.'.join(map(str, msg.fw_version))}, "
                          f"protocol v{msg.proto_version}")
+                self.gen_tab.set_supported(bool(msg.caps & P.CAP_GENERATOR))
                 if msg.proto_version != P.PROTO_VERSION:
                     self.log(f"WARNING: app speaks protocol v{P.PROTO_VERSION}, "
                              f"device v{msg.proto_version}")
@@ -694,6 +695,8 @@ class MainWindow(QMainWindow):
         warns = sum(1 for i in an.issues.values() if i.severity == A.WARNING)
         if self.source is None and not an.total_packets:
             txt, col = "Not connected", QColor(130, 130, 130)
+        elif an.gen_status is not None and an.gen_status.running:
+            txt, col = "Generator sending (not listening)", QColor(90, 150, 230)
         elif not an.signal:
             txt, col = "No DMX signal", SEV_COLOR[A.ERROR]
         elif errors:
