@@ -15,6 +15,7 @@ MSG_PACKET = 0x10
 MSG_EDGES = 0x11
 MSG_LINE = 0x20
 MSG_STATUS = 0x30
+MSG_GEN_STATUS = 0x31
 MSG_LOG = 0x7F
 # PC -> Device
 CMD_GET_INFO = 0x80
@@ -24,6 +25,28 @@ CMD_SEND_RDM = 0x83
 CMD_REBOOT_BOOTSEL = 0x85
 CMD_SET_INVERT = 0x86
 CMD_RESET_STATS = 0x87
+CMD_GEN_CONFIG = 0x90
+CMD_GEN_LEVELS = 0x91
+CMD_GEN_RDM = 0x92
+
+GEN_STOP, GEN_RUN, GEN_BURST = 0, 1, 2
+GEN_FORCE = 0x80
+FAULTS = [  # code, name, param meaning, param unit
+    (0, "None", "", ""),
+    (1, "Framing error (stop bit low)", "", ""),
+    (2, "Glitch (short low pulse)", "Pulse width", "ns"),
+    (3, "Drop packet", "", ""),
+    (4, "Break length", "Break", "µs"),
+    (5, "MAB length", "MAB", "µs"),
+    (6, "Slot gap (long mark)", "Gap", "µs"),
+    (7, "Break in data (cut short)", "", ""),
+    (8, "Alternate start code", "Start code", "hex"),
+    (9, "Slot count change", "Slots", ""),
+    (10, "Corrupt channel (flicker)", "XOR mask", "hex"),
+    (11, "Bit rate", "Bit time", "ns"),
+]
+RDM_MODES = ["Normal", "Late reply", "Bad checksum", "No reply", "NACK everything",
+             "Wrong transaction number", "Bad message length", "Ignore mute (collisions)"]
 
 STREAM_PACKET = 0x01
 STREAM_EDGES = 0x02
@@ -317,17 +340,96 @@ class Log:
         return self.text.encode()
 
 
+@dataclass
+class GenConfig:
+    run: int = 0
+    start_code: int = 0
+    n_slots: int = 512
+    break_ns: int = 176_000
+    mab_ns: int = 16_000
+    bit_ps: int = 4_000_000
+    interslot_ns: int = 0
+    period_ns: int = 25_000_000
+    stop_bits: int = 2
+    jitter_ns: int = 0
+    fault: int = 0
+    fault_every: int = 0
+    fault_slot: int = 1
+    fault_param: int = 0
+    count: int = 0
+
+    FMT = "<BBHIIIIIBBIBBHHII"
+
+    def encode(self) -> bytes:
+        return struct.pack(self.FMT, self.run, self.start_code, self.n_slots, self.break_ns,
+                           self.mab_ns, self.bit_ps, self.interslot_ns, self.period_ns,
+                           self.stop_bits, 0, self.jitter_ns, self.fault, 0, self.fault_every,
+                           self.fault_slot, self.fault_param, self.count)
+
+    @classmethod
+    def decode(cls, p: bytes) -> "GenConfig":
+        v = struct.unpack_from(cls.FMT, p)
+        return cls(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[10], v[11], v[13],
+                   v[14], v[15], v[16])
+
+
+@dataclass
+class RdmResponderConfig:
+    enable: int = 0
+    uid: int = 0x7A70_00000099
+    start_address: int = 1
+    footprint: int = 8
+    mode: int = 0
+    delay_us: int = 300
+    personality: int = 1
+    label: str = "Analyser test device"
+
+    FMT = "<B6sHHBBHB32s"
+
+    def encode(self) -> bytes:
+        return struct.pack(self.FMT, self.enable, self.uid.to_bytes(6, "big"),
+                           self.start_address, self.footprint, self.mode, 0, self.delay_us,
+                           self.personality, self.label.encode("ascii", "replace")[:32])
+
+    @classmethod
+    def decode(cls, p: bytes) -> "RdmResponderConfig":
+        e, uid, sa, fp, mode, _r, d, pers, lab = struct.unpack_from(cls.FMT, p)
+        return cls(e, int.from_bytes(uid, "big"), sa, fp, mode, d, pers,
+                   lab.split(b"\0")[0].decode("ascii", "replace"))
+
+
+@dataclass
+class GenStatus:
+    running: int
+    refused: int
+    packets_sent: int
+    faults_sent: int
+    rdm_replies: int
+
+    FMT = "<BBIII"
+
+    @classmethod
+    def decode(cls, p: bytes) -> "GenStatus":
+        return cls(*struct.unpack_from(cls.FMT, p))
+
+    def encode(self) -> bytes:
+        return struct.pack(self.FMT, self.running, self.refused, self.packets_sent,
+                           self.faults_sent, self.rdm_replies)
+
+
 DECODERS = {
     MSG_HELLO: Hello.decode,
     MSG_PACKET: Packet.decode,
     MSG_EDGES: Edges.decode,
     MSG_LINE: Line.decode,
     MSG_STATUS: Status.decode,
+    MSG_GEN_STATUS: GenStatus.decode,
     MSG_LOG: Log.decode,
 }
 
 TYPE_OF = {Hello: MSG_HELLO, Packet: MSG_PACKET, Edges: MSG_EDGES, Line: MSG_LINE,
-           Status: MSG_STATUS, Log: MSG_LOG}
+           Status: MSG_STATUS, Log: MSG_LOG,
+           GenStatus: MSG_GEN_STATUS}
 
 
 def decode_message(msg_type: int, payload: bytes):
@@ -368,3 +470,15 @@ def cmd_set_invert(on: bool) -> bytes:
 
 def cmd_reset_stats() -> bytes:
     return encode_frame(CMD_RESET_STATS)
+
+
+def cmd_gen_config(cfg: GenConfig) -> bytes:
+    return encode_frame(CMD_GEN_CONFIG, cfg.encode())
+
+
+def cmd_gen_levels(offset: int, values: bytes) -> bytes:
+    return encode_frame(CMD_GEN_LEVELS, struct.pack("<H", offset) + bytes(values))
+
+
+def cmd_gen_rdm(cfg: RdmResponderConfig) -> bytes:
+    return encode_frame(CMD_GEN_RDM, cfg.encode())

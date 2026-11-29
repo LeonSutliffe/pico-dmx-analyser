@@ -21,7 +21,18 @@ Tag a commit `v0.1.0` (etc.) to get the exe attached to a GitHub Release.
 Tabs: Overview (health, timing vs spec, problem list), Channels (512-channel grid, flicker,
 channel history), Timing (refresh, break, MAB, jitter), RDM (device list, address overlaps,
 traffic with NACKs/timeouts/late replies), Packets (raw bytes), Logic (raw line edges),
-Line (A/B voltages, differential, common mode), Log.
+Line (A/B voltages, differential, common mode), Generator, Log.
+
+### Generator (fault injection)
+The Generator tab turns the analyser into a DMX source for testing other testers and
+fixtures: set refresh rate, slots, break, MAB, bit time, inter-slot gap, stop bits, jitter and
+start code (with presets), inject one fault type every N packets (framing error, glitch,
+dropped packet, bad break/MAB, slot gap, break in data, alternate start code, slot count
+change, channel corruption, bit rate), choose channel levels or a moving pattern, and run a
+fake RDM device that can reply late, with a bad checksum, NACK everything, not reply, etc.
+The analyser refuses to transmit on a line that already has a controller unless
+"Allow on a busy line" is ticked. Electrical faults (dead line, ground offset, noise) can't
+be generated.
 
 ## Run from source
 ```

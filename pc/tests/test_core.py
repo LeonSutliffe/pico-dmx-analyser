@@ -92,3 +92,68 @@ def test_log_roundtrip(tmp_path):
     for t, m in msgs:
         an.feed(m, t)
     assert an.total_packets > 50
+
+
+def run_gen(cfg, seconds=3.0, rdm_cfg=None):
+    sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+    if rdm_cfg is not None:
+        sim.write(P.cmd_gen_rdm(rdm_cfg))
+    sim.write(P.cmd_gen_levels(1, bytes(range(256)) * 2))
+    sim.write(P.cmd_gen_config(cfg))
+    t = 0.0
+    while t < seconds:
+        sim.advance(0.05)
+        t += 0.05
+        for typ, pl in dec.feed(sim.read()):
+            an.feed(P.decode_message(typ, pl), t)
+        an.tick(t)
+    return sim, an
+
+
+def test_gen_config_roundtrip():
+    c = P.GenConfig(run=1, n_slots=100, fault=4, fault_every=3, fault_param=60000, count=7)
+    assert len(c.encode()) == 44
+    assert P.GenConfig.decode(c.encode()) == c
+    r = P.RdmResponderConfig(enable=1, label="x")
+    assert len(r.encode()) == 48
+    assert P.RdmResponderConfig.decode(r.encode()) == r
+
+
+def test_gen_clean_output():
+    sim, an = run_gen(P.GenConfig(run=1, period_ns=25_000_000))
+    assert not [i for i in an.sorted_issues() if i.severity == "error"]
+    assert 38 < an.stats["rate"].last < 42
+    assert an.dmx[1:5] == bytes([0, 1, 2, 3])
+    assert an.gen_status is not None and an.gen_status.running
+
+
+def test_gen_faults_detected():
+    cases = {4: ("break_short", 60_000), 5: ("mab_short", 4_000), 1: ("framing", 0),
+             2: ("glitch", 500), 3: ("dropout", 0), 11: ("bitrate", 4_200_000),
+             8: ("asc_17", 0x17), 9: ("conflict_slots", 256)}
+    for code, (key, prm) in cases.items():
+        every = 2 if code == 9 else 10
+        sim, an = run_gen(P.GenConfig(run=1, fault=code, fault_every=every, fault_slot=5,
+                                      fault_param=prm))
+        assert key in an.issues, (code, key, sorted(an.issues))
+        assert sim.gen_faults > 0
+
+
+def test_gen_burst_stops():
+    sim, an = run_gen(P.GenConfig(run=2, count=5), seconds=1.5)
+    assert sim.gen_sent == 5 and an.total_packets == 5
+
+
+def test_fake_rdm_device_late():
+    rc = P.RdmResponderConfig(enable=1, mode=1, delay_us=2600, label="Fake")
+    sim = Simulator(faults=False)
+    sim.write(P.cmd_gen_rdm(rc))
+    an, dec = Analyzer(), P.FrameDecoder()
+    t = 0.0
+    while t < 20:
+        sim.advance(0.05)
+        t += 0.05
+        for typ, pl in dec.feed(sim.read()):
+            an.feed(P.decode_message(typ, pl), t)
+    assert rc.uid in an.devices and an.devices[rc.uid].label == "Fake"
+    assert "rdm_late" in an.issues

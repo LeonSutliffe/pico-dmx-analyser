@@ -22,6 +22,7 @@ from . import analysis as A
 from . import protocol as P
 from . import rdm as R
 from .sources import Recorder, SerialSource, SimSource, list_ports, read_log
+from .gen_tab import GeneratorTab
 from .widgets import ChannelGrid
 
 SEV_COLOR = {A.ERROR: QColor(220, 60, 60), A.WARNING: QColor(230, 160, 30),
@@ -192,6 +193,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_packets(), "Packets")
         self.tabs.addTab(self._tab_logic(), "Logic")
         self.tabs.addTab(self._tab_line(), "Line")
+        self.gen_tab = GeneratorTab(self._send, self.log)
+        self.tabs.addTab(self.gen_tab, "Generator")
         self.tabs.addTab(self._tab_log(), "Log")
         self.tabs.currentChanged.connect(lambda _i: self._refresh(force=True))
 
@@ -485,6 +488,7 @@ class MainWindow(QMainWindow):
             c.setChecked(False)
             c.blockSignals(False)
             c.setEnabled(True)
+        self.gen_tab.set_connected(True)
         self.st_conn.setText(f"Connected: {src.name}")
         self.log(f"Connected to {src.name}")
         self._send(P.cmd_set_stream(P.STREAM_PACKET | P.STREAM_LINE))
@@ -498,6 +502,7 @@ class MainWindow(QMainWindow):
                 src.stop()
             except Exception:  # noqa: BLE001
                 pass
+        self.gen_tab.set_connected(False)
         self.btn_connect.setText("Connect")
         self.btn_demo.setEnabled(True)
         self.port_box.setEnabled(True)
@@ -644,6 +649,8 @@ class MainWindow(QMainWindow):
                 self._sync_checks(msg)
             elif isinstance(msg, P.Edges):
                 self.last_edges = msg
+            elif isinstance(msg, P.GenStatus):
+                self.gen_tab.show_status(msg)
             self.an.feed(msg, t)
         if not self.paused:
             self.an.tick(time.time())
@@ -667,7 +674,7 @@ class MainWindow(QMainWindow):
         if self.paused and not force:
             return
         [self._r_overview, self._r_channels, self._r_timing, self._r_rdm, self._r_packets,
-         self._r_logic, self._r_line, lambda: None][tab]()
+         self._r_logic, self._r_line, lambda: None, lambda: None][tab]()
 
     def _refresh_status(self):
         an = self.an

@@ -41,6 +41,14 @@ class Simulator:
         self.out = bytearray()
         self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b11011, "Simulator"))
         self.decoder = P.FrameDecoder()
+        self.gen = P.GenConfig()
+        self.gen_levels = bytearray(513)
+        self.gen_rdm = P.RdmResponderConfig()
+        self.gen_sent = 0
+        self.gen_faults = 0
+        self.gen_left = 0
+        self.rdm_replies = 0
+        self.demo_quiet_until = 0
 
     # -------------------------------------------------------------- commands
     def write(self, data: bytes):
@@ -60,6 +68,19 @@ class Simulator:
             elif typ == P.CMD_RESET_STATS:
                 self.packets = self.framing = 0
                 self._status()
+            elif typ == P.CMD_GEN_CONFIG and len(pl) >= 44:
+                self.gen = P.GenConfig.decode(pl)
+                self.gen_left = self.gen.count
+                self._gen_status()
+            elif typ == P.CMD_GEN_LEVELS and len(pl) >= 2:
+                off = struct.unpack_from("<H", pl)[0]
+                vals = pl[2:]
+                self.gen_levels[off:off + len(vals)] = vals
+                del self.gen_levels[513:]
+            elif typ == P.CMD_GEN_RDM and len(pl) >= 48:
+                self.gen_rdm = P.RdmResponderConfig.decode(pl)
+                self.rdm_step = 0
+                self._gen_status()
             elif typ == P.CMD_SEND_RDM:
                 self.out += P.encode_message(P.Log("SEND_RDM not supported by simulator"))
 
@@ -72,22 +93,30 @@ class Simulator:
     def advance(self, seconds: float):
         end = self.t_ns + int(seconds * 1e9)
         while self.t_ns < end:
-            if self.t_ns >= self.next_rdm:
-                self._rdm_transaction()
-                self.next_rdm = self.t_ns + 400_000_000
-            self._dmx_packet()
+            if self.gen.run & 0x7F:
+                self._gen_packet()
+                self.demo_quiet_until = self.t_ns + 2_000_000_000
+            elif self.t_ns < self.demo_quiet_until:
+                self.t_ns = min(end, self.demo_quiet_until)
+            else:
+                if self.t_ns >= self.next_rdm:
+                    self._rdm_transaction()
+                    self.next_rdm = self.t_ns + 400_000_000
+                self._dmx_packet()
             while self.next_line <= self.t_ns:
                 self._line(self.next_line)
                 self.next_line += 100_000_000
             while self.next_status <= self.t_ns:
                 self._status()
+                if self.gen.run & 0x7F:
+                    self._gen_status()
                 self.next_status += 1_000_000_000
 
     # -------------------------------------------------------------- builders
     def _emit_packet(self, data: bytes, brk=176_000, mab=16_000, mbb=None, flags=0,
                      gap=0, framing_errors=0, err_slot=0xFFFF, glitches=0, bit_ns=BIT_NS):
         n = len(data)
-        length = brk + mab + n * (11 * bit_ns) + max(0, n - 1) * gap
+        length = int(brk + mab + n * (11 * bit_ns) + max(0, n - 1) * gap)
         if mbb is None:
             mbb = 1_000_000
         if flags & P.F_NO_BREAK:
@@ -149,14 +178,43 @@ class Simulator:
 
     def _resp(self, req: bytes, pd=b"", resp_type=0, delay_ns=400_000):
         m = R.parse_rdm(req)
+        tn = m.tn
+        fake = self.gen_rdm.enable and m.dest == self.gen_rdm.uid
+        bad_cs = bad_len = False
+        if fake:
+            mode = self.gen_rdm.mode
+            delay_ns = self.gen_rdm.delay_us * 1000
+            if mode == 3:
+                self.t_ns += 3_000_000
+                return
+            if mode == 4:
+                pd, resp_type = struct.pack(">H", 0), 2
+            tn = (tn + 1) & 0xFF if mode == 5 else tn
+            bad_cs, bad_len = mode == 2, mode == 6
+            self.rdm_replies += 1
         self.t_ns += delay_ns
-        data = R.build_rdm(m.src, m.dest, m.tn, m.cc + 1, m.pid, pd, port_or_resp=resp_type)
-        self._emit_packet(data, flags=P.F_RDM_CS_OK, mbb=delay_ns)
+        data = bytearray(R.build_rdm(m.src, m.dest, tn, m.cc + 1, m.pid, pd,
+                                     port_or_resp=resp_type))
+        if bad_cs:
+            data[-1] ^= 0x5A
+        if bad_len:
+            data[2] += 3
+        self._emit_packet(bytes(data), flags=P.F_RDM_CS_BAD if bad_cs else P.F_RDM_CS_OK,
+                          mbb=delay_ns)
+
+    def _devices(self):
+        d = list(DEVICES)
+        g = self.gen_rdm
+        if g.enable:
+            d.append((g.uid, g.label, "DMX Analyser", "Fake RDM responder", g.start_address,
+                      g.footprint))
+        return d
 
     def _rdm_transaction(self):
         step = self.rdm_step
         self.rdm_step += 1
-        n_dev = len(DEVICES)
+        devs = self._devices()
+        n_dev = len(devs)
         t0 = self.t_ns
         if step == 0:
             req = self._rdm_req(R.BROADCAST, 0x30, R.PID_DISC_MUTE)  # un-mute all (approx.)
@@ -167,13 +225,15 @@ class Simulator:
             self._emit_packet(req, flags=P.F_RDM_CS_OK)
             self.t_ns += 300_000
             # collision: several replies overlap
-            a = R.encode_dub_response(DEVICES[0][0])
-            b = R.encode_dub_response(DEVICES[1][0])
+            if self.gen_rdm.enable and self.gen_rdm.mode == 7:
+                self.rdm_replies += 1
+            a = R.encode_dub_response(devs[0][0])
+            b = R.encode_dub_response(devs[1][0])
             garbled = bytes(x & y for x, y in zip(a, b))
             self._emit_packet(garbled, flags=P.F_NO_BREAK | P.F_FRAMING_ERROR | P.F_END_RDM_LEN,
                               framing_errors=4, err_slot=9)
         elif 2 <= step < 2 + n_dev:
-            uid = DEVICES[step - 2][0]
+            uid = devs[step - 2][0]
             req = self._rdm_req(R.BROADCAST, 0x10, R.PID_DISC_UNIQUE_BRANCH,
                                 uid.to_bytes(6, "big") + uid.to_bytes(6, "big"))
             self._emit_packet(req, flags=P.F_RDM_CS_OK)
@@ -181,7 +241,7 @@ class Simulator:
             self._emit_packet(R.encode_dub_response(uid), flags=P.F_NO_BREAK | P.F_END_RDM_LEN)
         else:
             i = (step - 2 - n_dev)
-            dev = DEVICES[(i // 5) % n_dev]
+            dev = devs[(i // 5) % n_dev]
             uid, label, manu, model, addr, fp = dev
             which = i % 5
             if which == 0:
@@ -189,7 +249,7 @@ class Simulator:
                 self._emit_packet(req, flags=P.F_RDM_CS_OK)
                 pd = struct.pack(">HHHIHBBHHB", 0x0100, 0x1234, 0x0101, 0x00010203, fp, 1, 3,
                                  addr, 0, 1)
-                late = 2_600_000 if self.faults and uid == DEVICES[2][0] else 400_000
+                late = 2_600_000 if self.faults and uid == devs[2][0] else 400_000
                 self._resp(req, pd, delay_ns=late)
             elif which == 1:
                 req = self._rdm_req(uid, 0x20, R.PID_DEVICE_LABEL)
@@ -206,11 +266,75 @@ class Simulator:
             else:
                 req = self._rdm_req(uid, 0x20, 0x0603)  # REAL_TIME_CLOCK, usually unsupported
                 self._emit_packet(req, flags=P.F_RDM_CS_OK)
-                if self.faults and uid == DEVICES[1][0]:
+                if self.faults and uid == devs[1][0]:
                     self.t_ns += 3_000_000                 # no response
                 else:
                     self._resp(req, struct.pack(">H", 0x0000), resp_type=2)
         self.t_ns = max(self.t_ns, t0) + 500_000
+
+    def _gen_status(self):
+        g = self.gen
+        self.out += P.encode_message(P.GenStatus(1 if g.run & 0x7F else 0, 0, self.gen_sent,
+                                                 self.gen_faults, self.rdm_replies))
+
+    def _gen_packet(self):
+        """What the analyser's own receiver would measure from its generator output."""
+        g = self.gen
+        self.gen_sent += 1
+        fault = g.fault if g.fault_every and self.gen_sent % g.fault_every == 0 else 0
+        if fault:
+            self.gen_faults += 1
+        n = min(g.n_slots, 600)
+        data = bytearray([g.start_code]) + bytearray(self.gen_levels[1:1 + n])
+        data += bytes(n + 1 - len(data))
+        brk, mab, bit_ps = g.break_ns, g.mab_ns, g.bit_ps
+        gap, flags, fe, es, gl = g.interslot_ns, 0, 0, 0xFFFF, 0
+        slot = min(max(g.fault_slot, 0), len(data) - 1)
+        prm = g.fault_param
+        if fault == 3:
+            pass
+        elif fault == 4:
+            brk = prm
+        elif fault == 5:
+            mab = prm
+        elif fault == 1:
+            fe, es, flags = 1, slot, flags | P.F_FRAMING_ERROR
+        elif fault == 2:
+            gl, flags = 1, flags | P.F_GLITCH
+        elif fault == 6:
+            gap = max(gap, prm)
+        elif fault == 7:
+            data = data[:slot + 1]
+        elif fault == 8:
+            data[0] = prm & 0xFF
+        elif fault == 9:
+            data = data[:1] + bytearray(self.gen_levels[1:1 + prm]) + bytes(max(0, prm - 512))
+        elif fault == 10 and slot:
+            data[slot] ^= prm & 0xFF
+        elif fault == 11:
+            bit_ps = prm
+        if g.stop_bits == 1:
+            flags |= P.F_STOP2_SHORT
+        elif g.stop_bits == 0:
+            fe, es, flags = len(data), 0, flags | P.F_FRAMING_ERROR
+        if brk < 88_000:
+            flags |= P.F_SHORT_BREAK
+        if mab < 8_000:
+            flags |= P.F_SHORT_MAB
+        if len(data) > 513:
+            flags |= P.F_TRUNCATED
+        start = self.t_ns
+        if fault != 3:
+            self._emit_packet(bytes(data[:513]), brk, mab, flags=flags, gap=gap,
+                              framing_errors=fe, err_slot=es, glitches=gl,
+                              bit_ns=bit_ps / 1000)
+        period = g.period_ns + (self.rng.randint(0, g.jitter_ns) if g.jitter_ns else 0)
+        self.t_ns = max(self.t_ns + 50_000, start + period)
+        if g.run & 0x7F == P.GEN_BURST:
+            self.gen_left -= 1
+            if self.gen_left <= 0:
+                g.run = 0
+                self._gen_status()
 
     def _line(self, t_ns):
         # A ~ 2.5 V +/- 1.2 V swinging, B mirror; term lowers amplitude slightly

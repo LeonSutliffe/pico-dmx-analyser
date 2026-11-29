@@ -153,6 +153,7 @@ class Analyzer:
         self.log_lines: deque = deque(maxlen=2000)
         self.hello: P.Hello | None = None
         self.status: P.Status | None = None
+        self.gen_status: P.GenStatus | None = None
         self.clear()
 
     # ------------------------------------------------------------ state
@@ -221,6 +222,8 @@ class Analyzer:
             if msg.dropped:
                 self.issue("dropped", WARNING, "Analyser dropped data",
                            f"{msg.dropped} frames dropped (USB too slow?)", self._t(msg.uptime_us))
+        elif isinstance(msg, P.GenStatus):
+            self.gen_status = msg
         elif isinstance(msg, P.Hello):
             self.hello = msg
         elif isinstance(msg, P.Edges):
@@ -365,7 +368,7 @@ class Analyzer:
                 if period * 1e3 > DMX_B2B_MAX:
                     self.issue("refresh_slow", ERROR, "Refresh gap over 1.25 s",
                                f"{period / 1000:.2f} s between DMX packets (receivers may time out)", t)
-                elif med and period > 3 * med and period > 50:
+                elif med and period > 1.8 * med and period > 5:
                     self.issue("dropout", WARNING, "Missing packets / dropout",
                                f"{period:.1f} ms gap, normal period {med:.1f} ms", t)
                 self.periods.append(period)
