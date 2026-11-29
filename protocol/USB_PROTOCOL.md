@@ -123,6 +123,84 @@ values are averages of bits, not bit levels.
 | 0x86 | SET_INVERT | on:u8. Decode the line inverted (for reversed A/B) |
 | 0x87 | RESET_STATS | none. Zeroes STATUS counters and packet seq |
 
+## Generator (fault injection) – draft v1, PC thread proposal
+
+Turns the analyser into a DMX source with controllable faults, to test other testers
+and fixtures. While the generator runs the device drives EN high only for its own
+packets and keeps receiving between them, so normal PACKET messages still arrive
+(own packets flagged TX_OWN where the receiver sees them).
+
+Safety: if the line has had traffic in the last 1.5 s that was not ours, GEN_CONFIG
+with run != 0 is refused (LOG "line busy") unless `run` bit7 FORCE is set.
+FORCE is how you deliberately emulate two sources on one line.
+
+| type | name | payload |
+|---|---|---|
+| 0x90 | GEN_CONFIG | GenConfig (44 bytes, below). Applies at the next packet boundary |
+| 0x91 | GEN_LEVELS | offset:u16 (0 = start code slot, 1 = channel 1), values:u8[n] |
+| 0x92 | GEN_RDM | RdmResponder (below). Fake RDM device on the line |
+
+GenConfig `<BBHIIIIIBBIBBHHII`:
+| field | type | notes |
+|---|---|---|
+| run | u8 | 0 stop, 1 continuous, 2 send `count` packets then stop. bit7 FORCE |
+| start_code | u8 | 0x00 normally |
+| n_slots | u16 | data slots after the start code, 0..600 (over 512 = overlong packet test) |
+| break_ns | u32 | e.g. 176000 |
+| mab_ns | u32 | e.g. 12000 |
+| bit_ps | u32 | 4000000 nominal (250 kbaud) |
+| interslot_ns | u32 | extra mark between slots, 0 normal |
+| period_ns | u32 | break-to-break; if shorter than the packet, send back-to-back with mbb 0 |
+| stop_bits | u8 | 2 normal, 1 or 0 (missing) |
+| reserved | u8 | 0 |
+| jitter_ns | u32 | random 0..jitter added to each period |
+| fault | u8 | see below |
+| reserved2 | u8 | 0 |
+| fault_every | u16 | inject in 1 of every N packets (1 = every packet, 0 = off) |
+| fault_slot | u16 | slot index for slot faults |
+| fault_param | u32 | meaning depends on fault |
+| count | u32 | packets for run = 2 |
+
+fault codes:
+- 0 NONE
+- 1 FRAMING: stop bit(s) low at fault_slot
+- 2 GLITCH: low pulse of fault_param ns inside the mark after fault_slot (or inside MAB if fault_slot = 0xFFFF)
+- 3 DROP: skip the whole packet (gap in refresh)
+- 4 BREAK: this packet uses break fault_param ns instead of break_ns
+- 5 MAB: this packet uses MAB fault_param ns
+- 6 SLOT_GAP: mark of fault_param ns after fault_slot
+- 7 BREAK_IN_DATA: start a new break after fault_slot (packet cut short)
+- 8 START_CODE: this packet uses start code fault_param & 0xFF
+- 9 SLOT_COUNT: this packet has fault_param slots (alternating gives "two sources" pattern)
+- 10 CORRUPT: XOR channel fault_slot with fault_param & 0xFF for this one packet (flicker)
+- 11 BIT_RATE: this packet uses bit time fault_param ps
+
+RdmResponder `<B6sHHBBHB32s`:
+| field | type | notes |
+|---|---|---|
+| enable | u8 | 0 off, 1 on |
+| uid | u8[6] | big-endian, e.g. 7A70:00000099 |
+| start_address | u16 | |
+| footprint | u16 | |
+| mode | u8 | 0 normal, 1 LATE (reply after delay_us), 2 BAD_CHECKSUM, 3 NO_REPLY, 4 NACK_ALL (UNKNOWN_PID), 5 WRONG_TN, 6 BAD_LENGTH, 7 IGNORE_MUTE (keeps answering discovery, causes collisions) |
+| reserved | u8 | |
+| delay_us | u16 | normal reply delay (e.g. 300) or the late delay in mode 1 |
+| personality | u8 | |
+| label | char[32] | NUL-padded DEVICE_LABEL |
+
+Supported PIDs when normal: DISC_UNIQUE_BRANCH, DISC_MUTE, DISC_UN_MUTE, DEVICE_INFO,
+DEVICE_LABEL, DMX_START_ADDRESS (GET/SET), IDENTIFY_DEVICE, SUPPORTED_PARAMETERS;
+everything else NACK UNKNOWN_PID.
+
+### 0x31 GEN_STATUS (device -> PC, 1 Hz while running and after each GEN command)
+| field | type | notes |
+|---|---|---|
+| running | u8 | |
+| refused | u8 | 0 ok, 1 line busy, 2 bad config |
+| packets_sent | u32 | |
+| faults_sent | u32 | |
+| rdm_replies | u32 | sent by the fake responder |
+
 ## Notes
-- Device never transmits on the line unless SEND_RDM is received.
+- Device never transmits on the line unless SEND_RDM or the generator / fake RDM responder is enabled.
 - If the PC is slow, firmware drops whole frames (never partial) and counts them in STATUS.dropped.
