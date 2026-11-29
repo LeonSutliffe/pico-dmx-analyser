@@ -10,6 +10,9 @@ from PySide6.QtWidgets import (
     QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
 )
 
+import pyqtgraph as pg
+import numpy as np
+
 from . import protocol as P
 
 # name: (refresh Hz, slots, break µs, MAB µs, bit ns, interslot µs, stop bits)
@@ -201,7 +204,44 @@ class GeneratorTab(QWidget):
         self.btn_rdm = QPushButton("Apply")
         self.btn_rdm.clicked.connect(self._apply_rdm)
         f.addRow(self.btn_rdm)
-        grid.addWidget(g, 0, 2, 2, 1)
+        grid.addWidget(g, 0, 2)
+
+        # line health while we drive
+        g = QGroupBox("Line check while sending (A/B voltages)")
+        v = QVBoxLayout(g)
+        self.line_light = QLabel("Not sending")
+        self.line_light.setAlignment(Qt.AlignCenter)
+        self.line_light.setMinimumHeight(30)
+        self.line_light.setStyleSheet("background: #888; color: white; border-radius: 5px; "
+                                      "font-weight: bold;")
+        v.addWidget(self.line_light)
+        self.line_vals = QLabel("")
+        self.line_vals.setWordWrap(True)
+        v.addWidget(self.line_vals)
+        self.line_msgs = QLabel("")
+        self.line_msgs.setWordWrap(True)
+        v.addWidget(self.line_msgs)
+        self.line_plot = pg.PlotWidget()
+        self.line_plot.setMinimumHeight(110)
+        self.line_plot.setLabel("left", "A−B", "V")
+        self.line_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.line_plot.addLine(y=1.5, pen=pg.mkPen((230, 160, 30), style=Qt.DashLine))
+        self.line_plot.addLine(y=0.2, pen=pg.mkPen((220, 60, 60), style=Qt.DashLine))
+        self.c_davg = self.line_plot.plot(pen=pg.mkPen((90, 200, 120), width=2))
+        self.c_dmin = self.line_plot.plot(pen=pg.mkPen((220, 60, 60)))
+        v.addWidget(self.line_plot, 1)
+        demo = QHBoxLayout()
+        self.demo_label = QLabel("Demo: simulate")
+        self.demo_fault = QComboBox()
+        self.demo_fault.addItems(["Healthy line", "No terminator", "Heavy load", "A-B short",
+                                  "Short to ground", "Another driver"])
+        demo.addWidget(self.demo_label)
+        demo.addWidget(self.demo_fault, 1)
+        v.addLayout(demo)
+        self.demo_sim = None
+        self.demo_fault.currentIndexChanged.connect(self._demo_fault)
+        self.set_demo(None)
+        grid.addWidget(g, 1, 2)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
@@ -403,3 +443,49 @@ class GeneratorTab(QWidget):
             if self.running and not gs.running and self.mode.currentIndex() == 1:
                 self.btn_run.setChecked(False)
         self.status.setText(txt)
+
+
+    # ------------------------------------------------------------ line check
+    def set_demo(self, sim):
+        self.demo_sim = sim
+        self.demo_label.setVisible(sim is not None)
+        self.demo_fault.setVisible(sim is not None)
+        if sim is not None:
+            self._demo_fault(self.demo_fault.currentIndex())
+
+    def _demo_fault(self, i):
+        if self.demo_sim is not None:
+            self.demo_sim.line_fault = ["ok", "open", "heavy", "short", "gnd", "contention"][i]
+
+    def update_line(self, an):
+        colors = {"ok": "#3caa5a", "warning": "#e6a01e", "error": "#dc3c3c"}
+        gs = an.gen_status
+        sending = gs is not None and gs.running
+        if not an.tx_hist or an.tx_state is None:
+            self.line_light.setText("Line check starts when sending" if not sending
+                                    else "Waiting for line readings…")
+            self.line_light.setStyleSheet("background: #888; color: white; border-radius: 5px; "
+                                          "font-weight: bold;")
+            return
+        state, load, found = an.tx_state
+        t, tl = an.tx_hist[-1]
+        stale = not sending
+        text = {"ok": "Line OK", "warning": "Line warning", "error": "LINE FAULT",
+                "unknown": "No idle readings"}.get(state, state)
+        if stale:
+            text += " (last reading, not sending now)"
+        col = "#888" if stale else colors.get(state, "#888")
+        self.line_light.setText(text)
+        self.line_light.setStyleSheet(f"background: {col}; color: white; border-radius: 5px; "
+                                      "font-weight: bold;")
+        self.line_vals.setText(
+            f"While holding mark: A {tl.a_mark / 1000:.2f} V, B {tl.b_mark / 1000:.2f} V, "
+            f"A−B {tl.d_mark_avg / 1000:.2f} V (min {tl.d_mark_min / 1000:.2f}, max "
+            f"{tl.d_mark_max / 1000:.2f}). Load: {load or '–'}.")
+        self.line_msgs.setText("<br>".join(
+            f"<b style='color:{colors[s]}'>{title}</b>: {detail}" for s, _k, title, detail in found)
+            or "No problems: levels match what the analyser is driving.")
+        hist = list(an.tx_hist)[-600:]
+        ts = np.array([h[0] for h in hist])
+        self.c_davg.setData(ts, np.array([h[1].d_mark_avg for h in hist], float) / 1000)
+        self.c_dmin.setData(ts, np.array([h[1].d_mark_min for h in hist], float) / 1000)

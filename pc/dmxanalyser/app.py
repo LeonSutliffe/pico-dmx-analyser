@@ -184,8 +184,15 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ tabs
     def _build_tabs(self):
+        # Two top-level areas: Analysis (listening) and Emulation (sending)
+        self.main_tabs = QTabWidget()
+        self.main_tabs.setDocumentMode(True)
+        f = self.main_tabs.font()
+        f.setPointSize(f.pointSize() + 2)
+        f.setBold(True)
+        self.main_tabs.tabBar().setFont(f)
+        self.setCentralWidget(self.main_tabs)
         self.tabs = QTabWidget()
-        self.setCentralWidget(self.tabs)
         self.tabs.addTab(self._tab_overview(), "Overview")
         self.tabs.addTab(self._tab_channels(), "Channels")
         self.tabs.addTab(self._tab_timing(), "Timing")
@@ -193,9 +200,11 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_packets(), "Packets")
         self.tabs.addTab(self._tab_logic(), "Logic")
         self.tabs.addTab(self._tab_line(), "Line")
-        self.gen_tab = GeneratorTab(self._send, self.log)
-        self.tabs.addTab(self.gen_tab, "Generator")
         self.tabs.addTab(self._tab_log(), "Log")
+        self.gen_tab = GeneratorTab(self._send, self.log)
+        self.main_tabs.addTab(self.tabs, "Analysis")
+        self.main_tabs.addTab(self.gen_tab, "Emulation")
+        self.main_tabs.currentChanged.connect(lambda _i: self._refresh(force=True))
         self.tabs.currentChanged.connect(lambda _i: self._refresh(force=True))
 
     def _tab_overview(self):
@@ -489,6 +498,7 @@ class MainWindow(QMainWindow):
             c.blockSignals(False)
             c.setEnabled(True)
         self.gen_tab.set_connected(True)
+        self.gen_tab.set_demo(getattr(src, "sim", None))
         self.st_conn.setText(f"Connected: {src.name}")
         self.log(f"Connected to {src.name}")
         self._send(P.cmd_set_stream(P.STREAM_PACKET | P.STREAM_LINE))
@@ -671,11 +681,14 @@ class MainWindow(QMainWindow):
     def _refresh(self, force=False):
         an = self.an
         self._refresh_status()
+        if self.main_tabs.currentWidget() is self.gen_tab:
+            self.gen_tab.update_line(self.an)
+            return
         tab = self.tabs.currentIndex()
         if self.paused and not force:
             return
         [self._r_overview, self._r_channels, self._r_timing, self._r_rdm, self._r_packets,
-         self._r_logic, self._r_line, lambda: None, lambda: None][tab]()
+         self._r_logic, self._r_line, lambda: None][tab]()
 
     def _refresh_status(self):
         an = self.an
@@ -952,6 +965,8 @@ def main():
             for i in range(w.tabs.count()):
                 w.tabs.setCurrentIndex(i)
                 w._refresh(force=True)
+            w.main_tabs.setCurrentIndex(1)
+            w._refresh(force=True)
             w.close()
             app.exit(0 if ok else 1)
         QTimer.singleShot(6000, finish)

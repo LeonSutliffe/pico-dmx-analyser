@@ -177,3 +177,24 @@ def test_gen_without_loopback_is_silent():
 def test_gen_status_layout():
     g = P.GenStatus(1, 0, 5, 1, 2, 3, 1, 0, 1)
     assert len(g.encode()) == 21 and P.GenStatus.decode(g.encode()) == g
+
+
+def test_tx_line_checks():
+    from dmxanalyser.analysis import judge_tx_line
+    expect = {"ok": set(), "open": set(), "heavy": {"tx_heavy"}, "short": {"tx_short"},
+              "gnd": {"tx_gnd"}, "contention": {"tx_contention"}}
+    for fault, keys in expect.items():
+        sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+        sim.line_fault = fault
+        sim.write(P.cmd_gen_config(P.GenConfig(run=1)))
+        t = 0.0
+        while t < 2:
+            sim.advance(0.05)
+            t += 0.05
+            for typ, pl in dec.feed(sim.read()):
+                an.feed(P.decode_message(typ, pl), t)
+        assert an.tx_hist, fault
+        got = {k for k in an.issues if k.startswith("tx_")}
+        assert got == keys, (fault, got)
+    tl = P.TxLine(0, 10, 2700, 500, 2100, 2200, 2300, 10, -2200, 2200, 3300, 0)
+    assert P.TxLine.decode(tl.encode()) == tl

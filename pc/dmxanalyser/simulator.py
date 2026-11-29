@@ -52,6 +52,7 @@ class Simulator:
         self.gen_left = 0
         self.rdm_replies = 0
         self.demo_quiet_until = 0
+        self.line_fault = "ok"   # demo: ok, short, gnd, contention, heavy, open
 
     # -------------------------------------------------------------- commands
     def write(self, data: bytes):
@@ -107,6 +108,8 @@ class Simulator:
                     self.next_rdm = self.t_ns + 400_000_000
                 self._dmx_packet()
             while self.next_line <= self.t_ns:
+                if self.gen.run & 0x7F:
+                    self._tx_line(self.next_line)
                 self._line(self.next_line)
                 self.next_line += 100_000_000
             while self.next_status <= self.t_ns:
@@ -339,6 +342,27 @@ class Simulator:
             if self.gen_left <= 0:
                 g.run = 0
                 self._gen_status()
+
+    def _tx_line(self, t_ns):
+        f = self.line_fault
+        rng = self.rng.uniform
+        a, b, dmin_extra = 2.75, 0.55, 0.0      # terminated line, 3.3 V driver
+        if f == "open":
+            a, b = 3.15, 0.15
+        elif f == "heavy":
+            a, b = 2.15, 1.15
+        elif f == "short":
+            a, b = 1.62, 1.58
+        elif f == "gnd":
+            a, b = 0.05, 0.02
+        elif f == "contention":
+            dmin_extra = -3.0
+        d = a - b
+        mv = lambda v: int(v * 1000)  # noqa: E731
+        tl = P.TxLine(t_ns // 1000, 120, mv(a + rng(-.01, .01)), mv(b + rng(-.01, .01)),
+                      mv(d - 0.02 + dmin_extra), mv(d + (dmin_extra / 4)), mv(d + 0.02), 330,
+                      mv(-d), mv(d), 3301, 0)
+        self.out += P.encode_message(tl)
 
     def _line(self, t_ns):
         # A ~ 2.5 V +/- 1.2 V swinging, B mirror; term lowers amplitude slightly

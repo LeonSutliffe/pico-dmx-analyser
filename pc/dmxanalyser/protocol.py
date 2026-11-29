@@ -14,6 +14,7 @@ MSG_HELLO = 0x01
 MSG_PACKET = 0x10
 MSG_EDGES = 0x11
 MSG_LINE = 0x20
+MSG_TX_LINE = 0x21
 MSG_STATUS = 0x30
 MSG_GEN_STATUS = 0x31
 MSG_LOG = 0x7F
@@ -424,6 +425,43 @@ class GenStatus:
                            self.responder_on, self.muted, self.identify)
 
 
+TXL_AB_SHORT = 1 << 0
+TXL_A_LOW = 1 << 1
+TXL_B_HIGH = 1 << 2
+TXL_CONTENTION = 1 << 3
+TXL_HEAVY_LOAD = 1 << 4
+TXL_NO_LOAD = 1 << 5
+TXL_CM_RANGE = 1 << 6
+
+
+@dataclass
+class TxLine:
+    """Line levels while the analyser itself drives the line (generator / responder)."""
+    t_us: int
+    n_mark: int
+    a_mark: int
+    b_mark: int
+    d_mark_min: int
+    d_mark_avg: int
+    d_mark_max: int
+    n_any: int
+    d_any_min: int
+    d_any_max: int
+    v33: int
+    flags: int
+
+    FMT = "<QHhhhhhHhhhB"
+
+    @classmethod
+    def decode(cls, p: bytes) -> "TxLine":
+        return cls(*struct.unpack_from(cls.FMT, p))
+
+    def encode(self) -> bytes:
+        return struct.pack(self.FMT, self.t_us, self.n_mark, self.a_mark, self.b_mark,
+                           self.d_mark_min, self.d_mark_avg, self.d_mark_max, self.n_any,
+                           self.d_any_min, self.d_any_max, self.v33, self.flags)
+
+
 CAP_GENERATOR = 1 << 5
 SEQ_TX_OWN = 0xFFFFFFFF
 
@@ -435,12 +473,13 @@ DECODERS = {
     MSG_LINE: Line.decode,
     MSG_STATUS: Status.decode,
     MSG_GEN_STATUS: GenStatus.decode,
+    MSG_TX_LINE: TxLine.decode,
     MSG_LOG: Log.decode,
 }
 
 TYPE_OF = {Hello: MSG_HELLO, Packet: MSG_PACKET, Edges: MSG_EDGES, Line: MSG_LINE,
            Status: MSG_STATUS, Log: MSG_LOG,
-           GenStatus: MSG_GEN_STATUS}
+           GenStatus: MSG_GEN_STATUS, TxLine: MSG_TX_LINE}
 
 
 def decode_message(msg_type: int, payload: bytes):

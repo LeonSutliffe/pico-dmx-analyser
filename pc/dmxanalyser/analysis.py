@@ -40,6 +40,78 @@ LINE_DIFF_RX_MIN = 0.2
 LINE_DIFF_TX_MIN = 1.5
 
 ERROR, WARNING, INFO = "error", "warning", "info"
+
+
+# ----------------------------------------------------------------- own-driver line checks
+TX_D_SHORT = 0.2        # A-B below this while we drive mark = short
+TX_D_HEAVY = 1.5        # RS-485 driver must give >= 1.5 V into 54 ohm
+TX_D_LIGHT = 2.6        # above this the line is probably unterminated
+TX_CM_NOMINAL = 1.65    # 3.3 V driver
+
+
+def judge_tx_line(tl, v33_default=3.3):
+    """Return (state, load_text, [(severity, key, title, detail)]) for a TxLine report."""
+    out = []
+    v33 = tl.v33 / 1000 if tl.v33 > 2000 else v33_default
+    a, b = tl.a_mark / 1000, tl.b_mark / 1000
+    d, dmin, dmax = tl.d_mark_avg / 1000, tl.d_mark_min / 1000, tl.d_mark_max / 1000
+    load = ""
+    if tl.n_mark == 0:
+        return "unknown", "no idle-time readings yet", out
+    cm = (a + b) / 2
+    if d < TX_D_SHORT and dmax < 2 * TX_D_SHORT:
+        if a < 0.4 and b < 0.4:
+            out.append((ERROR, "tx_gnd", "Line shorted to ground",
+                        f"A {a:.2f} V and B {b:.2f} V while driving (should be about 3 V and 0 V)"))
+        else:
+            out.append((ERROR, "tx_short", "A and B shorted together",
+                        f"Only {d:.2f} V between A and B while driving mark (expect 1.5-3 V)"))
+        load = "short circuit"
+    else:
+        if dmin < -TX_D_SHORT or (dmin < TX_D_SHORT and dmax > 1.0):
+            out.append((ERROR, "tx_contention", "Another driver is fighting the line",
+                        f"A-B dropped to {dmin:.2f} V while the analyser held mark. Another "
+                        "controller or a faulty device is driving the line too"))
+        if a < 0.4 and d < 1.0:
+            out.append((ERROR, "tx_a_low", "A pulled to ground",
+                        f"A only {a:.2f} V while driving high: A shorted to GND/shield"))
+        if b > v33 - 0.4 and d < 1.0:
+            out.append((ERROR, "tx_b_high", "B pulled high",
+                        f"B {b:.2f} V while driving low: B shorted to a supply"))
+        fighting = any(k == "tx_contention" for _s, k, _t, _d in out)
+        if fighting:
+            load = "unknown (another driver active)"
+        elif d < TX_D_HEAVY:
+            out.append((WARNING, "tx_heavy", "Line heavily loaded",
+                        f"{d:.2f} V differential (spec min 1.5 V). Too many terminators, "
+                        "too many devices, or a partial short"))
+            load = "heavy"
+        elif d > TX_D_LIGHT:
+            load = "light (probably no terminator)"
+        else:
+            load = "normal (terminated)"
+        if abs(cm - TX_CM_NOMINAL) > 1.0:
+            out.append((WARNING, "tx_cm", "Line pulled away from its normal level",
+                        f"Common mode {cm:.2f} V, expected about {TX_CM_NOMINAL} V. "
+                        "Ground difference or a leaking device"))
+    from . import protocol as _P  # local to avoid cycles in tooling
+    names = {_P.TXL_AB_SHORT: ("tx_short", ERROR, "A and B shorted together"),
+             _P.TXL_A_LOW: ("tx_a_low", ERROR, "A pulled to ground"),
+             _P.TXL_B_HIGH: ("tx_b_high", ERROR, "B pulled high"),
+             _P.TXL_CONTENTION: ("tx_contention", ERROR, "Another driver is fighting the line"),
+             _P.TXL_HEAVY_LOAD: ("tx_heavy", WARNING, "Line heavily loaded"),
+             _P.TXL_CM_RANGE: ("tx_cm", WARNING, "Line pulled away from its normal level")}
+    have = {k for _s, k, _t, _d in out}
+    for bit, (key, sev, title) in names.items():
+        if tl.flags & bit and key not in have:
+            out.append((sev, key, title, "Reported by the analyser"))
+    if any(s == ERROR for s, *_ in out):
+        state = ERROR
+    elif out:
+        state = WARNING
+    else:
+        state = "ok"
+    return state, load, out
 SEV_ORDER = {ERROR: 0, WARNING: 1, INFO: 2}
 
 START_CODES = {
@@ -163,6 +235,8 @@ class Analyzer:
         self.line_hist.clear()
         self.edges.clear()
         self.frame_hist: deque = deque(maxlen=4000)
+        self.tx_hist: deque = deque(maxlen=3000)
+        self.tx_state = None
         self.issues: dict[str, Issue] = {}
         self.devices: dict[int, Device] = {}
         self.dmx = bytearray(513)
@@ -222,6 +296,8 @@ class Analyzer:
             if msg.dropped:
                 self.issue("dropped", WARNING, "Analyser dropped data",
                            f"{msg.dropped} frames dropped (USB too slow?)", self._t(msg.uptime_us))
+        elif isinstance(msg, P.TxLine):
+            self._tx_line(msg)
         elif isinstance(msg, P.GenStatus):
             self.gen_status = msg
         elif isinstance(msg, P.Hello):
@@ -650,6 +726,14 @@ class Analyzer:
             if pp > 0.5:
                 self.issue("hum", WARNING, "Noise or hum on the line",
                            f"Common-mode moving by {pp:.2f} V", t)
+
+    def _tx_line(self, tl):
+        t = self._t(tl.t_us)
+        state, load, found = judge_tx_line(tl)
+        self.tx_hist.append((t, tl))
+        self.tx_state = (state, load, found)
+        for sev, key, title, detail in found:
+            self.issue(key, sev, title, detail, t)
 
     # ------------------------------------------------------------ helpers
     def latest_line(self):
