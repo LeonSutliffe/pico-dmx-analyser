@@ -207,7 +207,7 @@ DEVICE_LABEL, DMX_START_ADDRESS (GET/SET), IDENTIFY_DEVICE, SUPPORTED_PARAMETERS
 everything else NACK UNKNOWN_PID.
 
 ### 0x31 GEN_STATUS (device -> PC, 1 Hz while the generator or responder is on, and after each GEN command)
-`<BBIIIIBBB`, 22 bytes:
+`<BBIIIIBBB`, 21 bytes:
 | field | type | notes |
 |---|---|---|
 | running | u8 | generator transmitting |
