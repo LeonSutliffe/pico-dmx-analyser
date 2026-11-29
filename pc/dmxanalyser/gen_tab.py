@@ -204,44 +204,8 @@ class GeneratorTab(QWidget):
         self.btn_rdm = QPushButton("Apply")
         self.btn_rdm.clicked.connect(self._apply_rdm)
         f.addRow(self.btn_rdm)
-        grid.addWidget(g, 0, 2)
+        grid.addWidget(g, 0, 2, 2, 1)
 
-        # line health while we drive
-        g = QGroupBox("Line check while sending (A/B voltages)")
-        v = QVBoxLayout(g)
-        self.line_light = QLabel("Not sending")
-        self.line_light.setAlignment(Qt.AlignCenter)
-        self.line_light.setMinimumHeight(30)
-        self.line_light.setStyleSheet("background: #888; color: white; border-radius: 5px; "
-                                      "font-weight: bold;")
-        v.addWidget(self.line_light)
-        self.line_vals = QLabel("")
-        self.line_vals.setWordWrap(True)
-        v.addWidget(self.line_vals)
-        self.line_msgs = QLabel("")
-        self.line_msgs.setWordWrap(True)
-        v.addWidget(self.line_msgs)
-        self.line_plot = pg.PlotWidget()
-        self.line_plot.setMinimumHeight(110)
-        self.line_plot.setLabel("left", "A−B", "V")
-        self.line_plot.showGrid(x=True, y=True, alpha=0.3)
-        self.line_plot.addLine(y=1.5, pen=pg.mkPen((230, 160, 30), style=Qt.DashLine))
-        self.line_plot.addLine(y=0.2, pen=pg.mkPen((220, 60, 60), style=Qt.DashLine))
-        self.c_davg = self.line_plot.plot(pen=pg.mkPen((90, 200, 120), width=2))
-        self.c_dmin = self.line_plot.plot(pen=pg.mkPen((220, 60, 60)))
-        v.addWidget(self.line_plot, 1)
-        demo = QHBoxLayout()
-        self.demo_label = QLabel("Demo: simulate")
-        self.demo_fault = QComboBox()
-        self.demo_fault.addItems(["Healthy line", "No terminator", "Heavy load", "A-B short",
-                                  "Short to ground", "Another driver"])
-        demo.addWidget(self.demo_label)
-        demo.addWidget(self.demo_fault, 1)
-        v.addLayout(demo)
-        self.demo_sim = None
-        self.demo_fault.currentIndexChanged.connect(self._demo_fault)
-        self.set_demo(None)
-        grid.addWidget(g, 1, 2)
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(2, 1)
@@ -431,6 +395,10 @@ class GeneratorTab(QWidget):
             txt = "Refused: another controller is on the line (tick 'Allow on a busy line')"
             if self.running:
                 self.btn_run.setChecked(False)
+        elif gs.refused == 3:
+            txt = "Refused: playback is running (stop it in Playback first)"
+            if self.running:
+                self.btn_run.setChecked(False)
         elif gs.refused == 2:
             txt = "Refused: the analyser rejected these settings"
         else:
@@ -445,7 +413,48 @@ class GeneratorTab(QWidget):
         self.status.setText(txt)
 
 
-    # ------------------------------------------------------------ line check
+class LinePanel(QWidget):
+    """Line health while the analyser drives the line (generator or playback)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumWidth(330)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.addWidget(QLabel("<b>Line check while sending</b> (A/B voltages)"))
+        self.line_light = QLabel("Not sending")
+        self.line_light.setAlignment(Qt.AlignCenter)
+        self.line_light.setMinimumHeight(30)
+        self.line_light.setStyleSheet("background: #888; color: white; border-radius: 5px; "
+                                      "font-weight: bold;")
+        v.addWidget(self.line_light)
+        self.line_vals = QLabel("")
+        self.line_vals.setWordWrap(True)
+        v.addWidget(self.line_vals)
+        self.line_msgs = QLabel("")
+        self.line_msgs.setWordWrap(True)
+        v.addWidget(self.line_msgs)
+        self.line_plot = pg.PlotWidget()
+        self.line_plot.setMinimumHeight(110)
+        self.line_plot.setLabel("left", "A−B", "V")
+        self.line_plot.showGrid(x=True, y=True, alpha=0.3)
+        self.line_plot.addLine(y=1.5, pen=pg.mkPen((230, 160, 30), style=Qt.DashLine))
+        self.line_plot.addLine(y=0.2, pen=pg.mkPen((220, 60, 60), style=Qt.DashLine))
+        self.c_davg = self.line_plot.plot(pen=pg.mkPen((90, 200, 120), width=2))
+        self.c_dmin = self.line_plot.plot(pen=pg.mkPen((220, 60, 60)))
+        v.addWidget(self.line_plot, 1)
+        demo = QHBoxLayout()
+        self.demo_label = QLabel("Demo: simulate")
+        self.demo_fault = QComboBox()
+        self.demo_fault.addItems(["Healthy line", "No terminator", "Heavy load", "A-B short",
+                                  "Short to ground", "Another driver"])
+        demo.addWidget(self.demo_label)
+        demo.addWidget(self.demo_fault, 1)
+        v.addLayout(demo)
+        self.demo_sim = None
+        self.demo_fault.currentIndexChanged.connect(self._demo_fault)
+        self.set_demo(None)
+
     def set_demo(self, sim):
         self.demo_sim = sim
         self.demo_label.setVisible(sim is not None)
@@ -459,8 +468,7 @@ class GeneratorTab(QWidget):
 
     def update_line(self, an):
         colors = {"ok": "#3caa5a", "warning": "#e6a01e", "error": "#dc3c3c"}
-        gs = an.gen_status
-        sending = gs is not None and gs.running
+        sending = an.transmitting
         if not an.tx_hist or an.tx_state is None:
             self.line_light.setText("Line check starts when sending" if not sending
                                     else "Waiting for line readings…")

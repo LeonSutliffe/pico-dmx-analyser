@@ -198,3 +198,126 @@ def test_tx_line_checks():
         assert got == keys, (fault, got)
     tl = P.TxLine(0, 10, 2700, 500, 2100, 2200, 2300, 10, -2200, 2200, 3300, 0)
     assert P.TxLine.decode(tl.encode()) == tl
+
+
+def _record_sim(tmp_path, seconds=3.0, faults=True):
+    from dmxanalyser.sources import Recorder
+    sim, dec = Simulator(faults=faults), P.FrameDecoder()
+    path = str(tmp_path / "rec.dmxlog")
+    rec = Recorder(path)
+    t = 0.0
+    while t < seconds:
+        sim.advance(0.05)
+        t += 0.05
+        for typ, pl in dec.feed(sim.read()):
+            rec.write(t, typ, pl)
+    rec.close()
+    return path
+
+
+def test_rebuild_playback_reproduces_data_and_faults(tmp_path):
+    from dmxanalyser.playback import (RebuildOptions, decode_runs, load_recording,
+                                      runs_from_packets)
+    rec = load_recording(_record_sim(tmp_path, 6.0))
+    assert rec.packets
+    runs = [r for ch in runs_from_packets(rec, RebuildOptions(include_rdm=False), 150_000_000)
+            for r in ch]
+    assert all(0 < (r & 0x7FFF) <= 0x7FFF for r in runs)
+    out = decode_runs(runs, 150_000_000)
+    dmx_in = [p for p in rec.packets if p.start_code == 0 and p.break_ns >= 88_000]
+    dmx_out = [p for p in out if p["data"][:1] == b"\x00"]
+    assert len(dmx_out) >= len(dmx_in) - 2
+    assert dmx_out[5]["data"][:48] == dmx_in[5].data[:48]
+    assert abs(dmx_out[5]["break_us"] - 176) < 1 and abs(dmx_out[5]["mab_us"] - 16) < 1
+    bad_in = [p for p in dmx_in if p.flags & P.F_FRAMING_ERROR]
+    hits = [p for p in dmx_out if bad_in and bad_in[0].err_slot in p["framing"]]
+    assert bad_in and len(hits) == len(bad_in)
+    # clean mode removes the framing errors
+    runs = [r for ch in runs_from_packets(rec, RebuildOptions(include_rdm=False,
+                                                              keep_faults=False), 150_000_000)
+            for r in ch]
+    assert not [p for p in decode_runs(runs, 150_000_000) if p["framing"]]
+
+
+def test_edge_playback_is_exact():
+    from dmxanalyser.playback import Recording, runs_from_edges
+    raw = [(0 << 31) | 26400, (1 << 31) | 2400, (0 << 31) | 600, (1 << 31) | 70000,
+           (0 << 31) | 5]
+    rec = Recording("x", edges=[P.Edges(1000, 0, raw)], tick_hz=150_000_000)
+    runs = [r for ch in runs_from_edges(rec, 150_000_000) for r in ch]
+    lows = [r & 0x7FFF for r in runs if not r & 0x8000]
+    assert lows == [26400, 600, 5]
+    assert sum(r & 0x7FFF for r in runs if r & 0x8000) == 2400 + 70000 + 150_000
+
+
+def test_sim_plays_runs():
+    sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+    runs = [0x8000 | 1000, 26400, 0x8000 | 2400] * 50
+    sim.write(P.cmd_play_runs(1, runs))
+    sim.write(P.cmd_play_ctrl(P.PLAY_START, prefill_ms=0))
+    for _ in range(10):
+        sim.advance(0.05)
+        for typ, pl in dec.feed(sim.read()):
+            an.feed(P.decode_message(typ, pl), 0)
+    assert sim.play_log == runs and an.play_status.runs_played == len(runs)
+    assert an.transmitting and an.total_packets == 0
+
+
+def test_edges16_roundtrip():
+    runs = [(0 << 31) | 26400, (1 << 31) | 5, (0 << 31) | 0x8000, (1 << 31) | 150_000_000]
+    e = P.Edges(123, 2, runs)
+    out = list(P.FrameDecoder().feed(P.encode_edges16(e)))
+    typ, pl = out[0]
+    assert typ == P.MSG_EDGES16 and P.decode_message(typ, pl) == e
+
+
+def test_long_logger(tmp_path):
+    from dmxanalyser.logger import LongLogger
+    from dmxanalyser.playback import load_recordings
+    from dmxanalyser.sources import read_log
+    import glob
+    sim, dec, an = Simulator(faults=True), P.FrameDecoder(), Analyzer()
+    lg = LongLogger(str(tmp_path), split_minutes=60, split_mb=1, changes_only=False, name="t")
+    now = 1_000_000.0
+    for _ in range(int(60 / 0.05)):
+        sim.advance(0.05)
+        now += 0.05
+        for typ, pl in dec.feed(sim.read()):
+            lg.write(now, typ, pl)
+            an.feed(P.decode_message(typ, pl), now)
+        lg.periodic(an, now)
+    lg.close()
+    parts = sorted(glob.glob(str(tmp_path / "t_part*.dmxlog")))
+    assert len(parts) >= 2                      # split at 1 MB
+    rec = load_recordings(parts)
+    assert len(rec.packets) == an.total_packets
+    ev = open(tmp_path / "t_events.csv", encoding="utf-8").read()
+    assert "Framing errors" in ev and "Break too short" in ev
+    assert len(open(tmp_path / "t_stats.csv").read().splitlines()) >= 1
+    # a cut-off last record (power loss) is ignored
+    with open(parts[-1], "ab") as f:
+        f.write(b"\x00\x01\x02")
+    assert sum(1 for _ in read_log(parts[-1])) > 0
+
+
+def test_long_logger_changes_only(tmp_path):
+    from dmxanalyser.logger import LongLogger
+    sim, dec = Simulator(faults=False, loopback=True), P.FrameDecoder()
+    full = LongLogger(str(tmp_path), name="full")
+    small = LongLogger(str(tmp_path), name="small", changes_only=True)
+    now = 0.0
+    sim.write(P.cmd_gen_levels(1, bytes(512)))
+    sim.write(P.cmd_gen_config(P.GenConfig(run=1, fault=4, fault_every=50, fault_param=60_000)))
+    for _ in range(200):
+        sim.advance(0.05)
+        now += 0.05
+        for typ, pl in dec.feed(sim.read()):
+            full.write(now, typ, pl)
+            small.write(now, typ, pl)
+    full.close()
+    small.close()
+    assert small.total_bytes < full.total_bytes / 5
+    from dmxanalyser.playback import load_recordings
+    pk = load_recordings([small.path]).packets
+    assert sum(1 for p in pk if p.break_ns < 88_000) == sum(
+        1 for p in load_recordings([full.path]).packets if p.break_ns < 88_000) > 0

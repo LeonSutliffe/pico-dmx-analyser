@@ -226,6 +226,7 @@ class Analyzer:
         self.hello: P.Hello | None = None
         self.status: P.Status | None = None
         self.gen_status: P.GenStatus | None = None
+        self.play_status: P.PlayStatus | None = None
         self.clear()
 
     # ------------------------------------------------------------ state
@@ -298,6 +299,8 @@ class Analyzer:
                            f"{msg.dropped} frames dropped (USB too slow?)", self._t(msg.uptime_us))
         elif isinstance(msg, P.TxLine):
             self._tx_line(msg)
+        elif isinstance(msg, P.PlayStatus):
+            self.play_status = msg
         elif isinstance(msg, P.GenStatus):
             self.gen_status = msg
         elif isinstance(msg, P.Hello):
@@ -307,12 +310,17 @@ class Analyzer:
         elif isinstance(msg, P.Log):
             self.log_lines.append((pc_time, msg.text))
 
+    @property
+    def transmitting(self) -> bool:
+        g, p = self.gen_status, self.play_status
+        return bool((g and g.running) or (p and p.state in (1, 2, 3)))
+
     def tick(self, pc_time: float):
         """Call periodically from the UI to detect loss of signal."""
         if self.last_rx_pc is None:
             return
         gap = pc_time - self.last_rx_pc
-        if self.gen_status is not None and self.gen_status.running:
+        if self.transmitting:
             self.signal = False
             self.last_rx_pc = pc_time
             return
@@ -452,7 +460,9 @@ class Analyzer:
                 if period * 1e3 > DMX_B2B_MAX:
                     self.issue("refresh_slow", ERROR, "Refresh gap over 1.25 s",
                                f"{period / 1000:.2f} s between DMX packets (receivers may time out)", t)
-                elif med and period > 1.8 * med and period > 5:
+                elif med and period > 1.8 * med and period > 5 and (
+                        self.last_any_end_us is None or
+                        (p.t_us - self.last_any_end_us) / 1000 > 0.8 * med):
                     self.issue("dropout", WARNING, "Missing packets / dropout",
                                f"{period:.1f} ms gap, normal period {med:.1f} ms", t)
                 self.periods.append(period)

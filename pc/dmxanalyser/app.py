@@ -12,7 +12,8 @@ import pyqtgraph as pg
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QFileDialog, QFormLayout, QFrame, QGridLayout, QLineEdit, QSpinBox,
     QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
     QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QToolBar, QVBoxLayout, QWidget,
 )
@@ -21,8 +22,10 @@ from . import __version__
 from . import analysis as A
 from . import protocol as P
 from . import rdm as R
-from .sources import Recorder, SerialSource, SimSource, list_ports, read_log
-from .gen_tab import GeneratorTab
+from .logger import LongLogger
+from .playback_tab import PlaybackTab
+from .sources import SerialSource, SimSource, list_ports, read_log
+from .gen_tab import GeneratorTab, LinePanel
 from .widgets import ChannelGrid
 
 SEV_COLOR = {A.ERROR: QColor(220, 60, 60), A.WARNING: QColor(230, 160, 30),
@@ -95,7 +98,10 @@ class MainWindow(QMainWindow):
         self.resize(1400, 860)
         self.an = A.Analyzer()
         self.source = None
-        self.recorder: Recorder | None = None
+        self.recorder: LongLogger | None = None
+        self.reconnect_port = None
+        self.last_reconnect_try = 0.0
+        self.last_log_periodic = 0.0
         self.paused = False
         self.last_status_t = 0
         self.sel_channel = 1
@@ -158,8 +164,9 @@ class MainWindow(QMainWindow):
         act_clear.triggered.connect(self.clear)
         tb.addAction(act_clear)
         tb.addSeparator()
-        self.act_rec = QAction("Record…", self, checkable=True)
-        self.act_rec.setToolTip("Record everything to a .dmxlog file for long-term logging")
+        self.act_rec = QAction("Record / log…", self, checkable=True)
+        self.act_rec.setToolTip("Record everything to disk, from a short capture to days of "
+                                "long-term logging. Recordings can be played back in Emulation.")
         self.act_rec.toggled.connect(self.toggle_record)
         tb.addAction(self.act_rec)
         act_open = QAction("Open log…", self)
@@ -202,8 +209,17 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_line(), "Line")
         self.tabs.addTab(self._tab_log(), "Log")
         self.gen_tab = GeneratorTab(self._send, self.log)
+        self.play_tab = PlaybackTab(self._send, self.log, self._tick_hz)
+        self.line_panel = LinePanel()
+        self.emu = QSplitter(Qt.Horizontal)
+        self.emu_tabs = QTabWidget()
+        self.emu_tabs.addTab(self.gen_tab, "Generator")
+        self.emu_tabs.addTab(self.play_tab, "Playback")
+        self.emu.addWidget(self.emu_tabs)
+        self.emu.addWidget(self.line_panel)
+        self.emu.setSizes([1050, 350])
         self.main_tabs.addTab(self.tabs, "Analysis")
-        self.main_tabs.addTab(self.gen_tab, "Emulation")
+        self.main_tabs.addTab(self.emu, "Emulation")
         self.main_tabs.currentChanged.connect(lambda _i: self._refresh(force=True))
         self.tabs.currentChanged.connect(lambda _i: self._refresh(force=True))
 
@@ -484,8 +500,13 @@ class MainWindow(QMainWindow):
             self.disconnect_source()
         self._start_source(SimSource(faults=True))
 
-    def _start_source(self, src):
-        self.clear()
+    def _tick_hz(self):
+        h = self.an.hello
+        return h.tick_hz if h and h.tick_hz else 150_000_000
+
+    def _start_source(self, src, keep=False):
+        if not keep:
+            self.clear()
         self.source = src
         src.recorder = self.recorder
         src.start()
@@ -498,7 +519,8 @@ class MainWindow(QMainWindow):
             c.blockSignals(False)
             c.setEnabled(True)
         self.gen_tab.set_connected(True)
-        self.gen_tab.set_demo(getattr(src, "sim", None))
+        self.play_tab.set_connected(True)
+        self.line_panel.set_demo(getattr(src, "sim", None))
         self.st_conn.setText(f"Connected: {src.name}")
         self.log(f"Connected to {src.name}")
         self._send(P.cmd_set_stream(P.STREAM_PACKET | P.STREAM_LINE))
@@ -513,12 +535,16 @@ class MainWindow(QMainWindow):
             except Exception:  # noqa: BLE001
                 pass
         self.gen_tab.set_connected(False)
+        self.play_tab.set_connected(False)
         self.btn_connect.setText("Connect")
         self.btn_demo.setEnabled(True)
         self.port_box.setEnabled(True)
         for c in (self.chk_term, self.chk_bias, self.chk_invert, self.chk_edges):
             c.setEnabled(False)
         self.st_conn.setText("Not connected" + (f" ({reason})" if reason else ""))
+        if reason and self.recorder and isinstance(src, SerialSource):
+            self.reconnect_port = src.port       # keep long-term logs going after a USB drop
+            self.st_conn.setText(f"Lost {src.port}, reconnecting…")
         self.log("Disconnected" + (f": {reason}" if reason else ""))
         self._refresh_ports()
 
@@ -534,7 +560,9 @@ class MainWindow(QMainWindow):
         self._send(P.cmd_set_relays(self.chk_term.isChecked(), self.chk_bias.isChecked()))
 
     def _send_stream(self):
-        mask = P.STREAM_PACKET | P.STREAM_LINE | (P.STREAM_EDGES if self.chk_edges.isChecked() else 0)
+        h = self.an.hello
+        raw = P.STREAM_EDGES16 if (h and h.caps & P.CAP_EDGES16) else P.STREAM_EDGES
+        mask = P.STREAM_PACKET | P.STREAM_LINE | (raw if self.chk_edges.isChecked() else 0)
         self._send(P.cmd_set_stream(mask))
 
     def _set_pause(self, on):
@@ -551,35 +579,47 @@ class MainWindow(QMainWindow):
 
     def toggle_record(self, on):
         if on:
-            name = dt.datetime.now().strftime("dmx_%Y%m%d_%H%M%S.dmxlog")
-            path, _ = QFileDialog.getSaveFileName(self, "Record to", os.path.join(
-                os.path.expanduser("~"), name), "DMX analyser log (*.dmxlog)")
-            if not path:
+            dlg = LogDialog(self)
+            if not dlg.exec():
                 self.act_rec.blockSignals(True)
                 self.act_rec.setChecked(False)
                 self.act_rec.blockSignals(False)
                 return
-            self.recorder = Recorder(path)
+            try:
+                self.recorder = LongLogger(dlg.folder.text(), dlg.split_min.value(),
+                                           dlg.split_mb.value(), dlg.changes.isChecked())
+            except OSError as e:
+                QMessageBox.warning(self, "Can't record", str(e))
+                self.act_rec.setChecked(False)
+                return
+            if dlg.edges.isChecked() and self.source is not None:
+                self.chk_edges.setChecked(True)
             if self.source:
                 self.source.recorder = self.recorder
             self.act_rec.setText("Stop recording")
-            self.log(f"Recording to {path}")
+            self.log(f"Recording to {self.recorder.folder} ({self.recorder.base}_part001.dmxlog, "
+                     f"plus events and stats CSV)")
         else:
             if self.source:
                 self.source.recorder = None
             if self.recorder:
-                self.log(f"Recording stopped: {self.recorder.frames} frames, "
-                         f"{self.recorder.bytes / 1e6:.1f} MB")
+                self.recorder.periodic(self.an)
+                self.log(f"Recording stopped: {self.recorder.frames:,} records, "
+                         f"{self.recorder.total_bytes / 1e6:.1f} MB in {self.recorder.part} file(s)")
                 self.recorder.close()
             self.recorder = None
-            self.act_rec.setText("Record…")
+            self.reconnect_port = None
+            self.act_rec.setText("Record / log…")
             self.st_rec.setText("")
 
     def open_log(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Open recording", os.path.expanduser("~"),
-                                              "DMX analyser log (*.dmxlog);;All files (*)")
-        if not path:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Open recording (select all parts of a long log)", os.path.expanduser("~"),
+            "DMX analyser log (*.dmxlog);;All files (*)")
+        if not paths:
             return
+        paths = sorted(paths)
+        path = paths[0] if len(paths) == 1 else f"{len(paths)} files"
         if self.source is not None:
             self.disconnect_source()
         self.an.clear()
@@ -587,7 +627,7 @@ class MainWindow(QMainWindow):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             last = 0.0
-            for t, msg in read_log(path):
+            for t, msg in (m for p in paths for m in read_log(p)):
                 self.an.feed(msg, t)
                 self.an.tick(t)
                 last = t
@@ -651,6 +691,7 @@ class MainWindow(QMainWindow):
                 self.log(f"Analyser: {msg.board}, firmware {'.'.join(map(str, msg.fw_version))}, "
                          f"protocol v{msg.proto_version}")
                 self.gen_tab.set_supported(bool(msg.caps & P.CAP_GENERATOR))
+                self.play_tab.set_supported(bool(msg.caps & P.CAP_PLAYBACK))
                 if msg.proto_version != P.PROTO_VERSION:
                     self.log(f"WARNING: app speaks protocol v{P.PROTO_VERSION}, "
                              f"device v{msg.proto_version}")
@@ -662,6 +703,8 @@ class MainWindow(QMainWindow):
                 self.last_edges = msg
             elif isinstance(msg, P.GenStatus):
                 self.gen_tab.show_status(msg)
+            elif isinstance(msg, P.PlayStatus):
+                self.play_tab.show_status(msg)
             self.an.feed(msg, t)
         if not self.paused:
             self.an.tick(time.time())
@@ -671,7 +714,7 @@ class MainWindow(QMainWindow):
     def _sync_checks(self, st: P.Status):
         for chk, val in ((self.chk_term, st.term_on), (self.chk_bias, st.bias_on),
                          (self.chk_invert, st.invert),
-                         (self.chk_edges, st.stream_flags & P.STREAM_EDGES)):
+                         (self.chk_edges, st.stream_flags & (P.STREAM_EDGES | P.STREAM_EDGES16))):
             if chk.isChecked() != bool(val):
                 chk.blockSignals(True)
                 chk.setChecked(bool(val))
@@ -681,8 +724,8 @@ class MainWindow(QMainWindow):
     def _refresh(self, force=False):
         an = self.an
         self._refresh_status()
-        if self.main_tabs.currentWidget() is self.gen_tab:
-            self.gen_tab.update_line(self.an)
+        if self.main_tabs.currentWidget() is self.emu:
+            self.line_panel.update_line(self.an)
             return
         tab = self.tabs.currentIndex()
         if self.paused and not force:
@@ -698,8 +741,30 @@ class MainWindow(QMainWindow):
         st = an.status
         dropped = st.dropped if st else 0
         self.st_counts.setText(f"Packets {an.total_packets:,}   Dropped {dropped:,}")
-        if self.recorder:
-            self.st_rec.setText(f"● REC {self.recorder.bytes / 1e6:.1f} MB")
+        rec = self.recorder
+        if rec:
+            now = time.time()
+            if now - self.last_log_periodic >= 1.0:
+                self.last_log_periodic = now
+                rec.periodic(an, now)
+            if rec.stopped_reason:
+                self.log(f"Recording: {rec.stopped_reason}")
+                QMessageBox.warning(self, "Recording stopped", rec.stopped_reason)
+                rec.stopped_reason = None
+                self.act_rec.setChecked(False)
+                return
+            self.st_rec.setText(rec.summary())
+        if self.reconnect_port and self.source is None:
+            now = time.time()
+            if now - self.last_reconnect_try > 3:
+                self.last_reconnect_try = now
+                try:
+                    src = SerialSource(self.reconnect_port)
+                except Exception:  # noqa: BLE001
+                    return
+                self.log(f"Reconnected to {self.reconnect_port}")
+                self.reconnect_port = None
+                self._start_source(src, keep=True)
 
     def _r_overview(self):
         an = self.an
@@ -708,8 +773,8 @@ class MainWindow(QMainWindow):
         warns = sum(1 for i in an.issues.values() if i.severity == A.WARNING)
         if self.source is None and not an.total_packets:
             txt, col = "Not connected", QColor(130, 130, 130)
-        elif an.gen_status is not None and an.gen_status.running:
-            txt, col = "Generator sending (not listening)", QColor(90, 150, 230)
+        elif an.transmitting:
+            txt, col = "Sending (not listening)", QColor(90, 150, 230)
         elif not an.signal:
             txt, col = "No DMX signal", SEV_COLOR[A.ERROR]
         elif errors:
@@ -944,6 +1009,59 @@ class MainWindow(QMainWindow):
         super().closeEvent(ev)
 
 
+class LogDialog(QDialog):
+    """Settings for a recording / long-term log."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Record / long-term log")
+        f = QFormLayout(self)
+        row = QHBoxLayout()
+        self.folder = QLineEdit(os.path.join(os.path.expanduser("~"), "DMX logs"))
+        b = QPushButton("Browse…")
+        b.clicked.connect(self._browse)
+        row.addWidget(self.folder, 1)
+        row.addWidget(b)
+        f.addRow("Folder", row)
+        self.split_min = QSpinBox()
+        self.split_min.setRange(1, 24 * 60)
+        self.split_min.setValue(60)
+        self.split_min.setSuffix(" min")
+        self.split_mb = QSpinBox()
+        self.split_mb.setRange(10, 4000)
+        self.split_mb.setValue(500)
+        self.split_mb.setSuffix(" MB")
+        sp = QHBoxLayout()
+        sp.addWidget(self.split_min)
+        sp.addWidget(QLabel("or"))
+        sp.addWidget(self.split_mb)
+        f.addRow("New file every", sp)
+        self.changes = QCheckBox("Only store changes and faults (much smaller, for multi-day "
+                                 "logging; playback then can't reproduce the exact refresh)")
+        f.addRow(self.changes)
+        self.edges = QCheckBox("Also capture raw edges (needed for exact playback; lots of data)")
+        f.addRow(self.edges)
+        note = QLabel("Data is written to disk continuously and synced every few seconds, so a "
+                      "crash or power cut loses at most a few seconds. Problems are also listed "
+                      "live in an _events.csv file, with one line a minute in _stats.csv. "
+                      "If the USB connection drops, the app reconnects and carries on. "
+                      "Recording stops by itself if the disk gets below 1 GB free. "
+                      "Full-rate DMX is about 90 MB an hour.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color: gray")
+        f.addRow(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Start recording")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def _browse(self):
+        d = QFileDialog.getExistingDirectory(self, "Log folder", self.folder.text())
+        if d:
+            self.folder.setText(d)
+
+
 def main():
     if hasattr(Qt, "HighDpiScaleFactorRoundingPolicy"):
         QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -966,6 +1084,7 @@ def main():
                 w.tabs.setCurrentIndex(i)
                 w._refresh(force=True)
             w.main_tabs.setCurrentIndex(1)
+            w.emu_tabs.setCurrentIndex(1)
             w._refresh(force=True)
             w.close()
             app.exit(0 if ok else 1)

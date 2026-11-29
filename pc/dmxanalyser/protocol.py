@@ -13,10 +13,12 @@ PROTO_VERSION = 1
 MSG_HELLO = 0x01
 MSG_PACKET = 0x10
 MSG_EDGES = 0x11
+MSG_EDGES16 = 0x12
 MSG_LINE = 0x20
 MSG_TX_LINE = 0x21
 MSG_STATUS = 0x30
 MSG_GEN_STATUS = 0x31
+MSG_PLAY_STATUS = 0x32
 MSG_LOG = 0x7F
 # PC -> Device
 CMD_GET_INFO = 0x80
@@ -29,6 +31,11 @@ CMD_RESET_STATS = 0x87
 CMD_GEN_CONFIG = 0x90
 CMD_GEN_LEVELS = 0x91
 CMD_GEN_RDM = 0x92
+CMD_PLAY_RUNS = 0x94
+CMD_PLAY_CTRL = 0x95
+PLAY_STOP, PLAY_START, PLAY_PAUSE, PLAY_FINISH = 0, 1, 2, 3
+PLAY_FORCE = 0x80
+RUN_MAX = 0x7FFF
 
 GEN_STOP, GEN_RUN, GEN_BURST = 0, 1, 2
 GEN_FORCE = 0x80
@@ -52,6 +59,7 @@ RDM_MODES = ["Normal", "Late reply", "Bad checksum", "No reply", "NACK everythin
 STREAM_PACKET = 0x01
 STREAM_EDGES = 0x02
 STREAM_LINE = 0x04
+STREAM_EDGES16 = 0x08
 
 # PACKET flags
 F_NO_BREAK = 1 << 0
@@ -266,6 +274,48 @@ class Edges:
             f"<{len(self.runs)}I", *self.runs)
 
 
+def decode_runs16(words) -> list:
+    """u16 runs (bit15 level, bits0-14 ticks; 0 = escape, next two u16 = 32-bit ticks)
+    -> u32 runs (bit31 level, bits0-30 ticks)."""
+    out = []
+    i, n = 0, len(words)
+    while i < n:
+        w = words[i]
+        lvl = (w >> 15) & 1
+        ticks = w & 0x7FFF
+        i += 1
+        if ticks == 0:
+            if i + 1 >= n:
+                break
+            ticks = words[i] | (words[i + 1] << 16)
+            i += 2
+        out.append((lvl << 31) | min(ticks, 0x7FFFFFFF))
+    return out
+
+
+def encode_runs16(runs32) -> list:
+    words = []
+    for r in runs32:
+        lvl, ticks = (r >> 31) & 1, r & 0x7FFFFFFF
+        if 0 < ticks <= 0x7FFF:
+            words.append((lvl << 15) | ticks)
+        else:
+            words += [lvl << 15, ticks & 0xFFFF, ticks >> 16]
+    return words
+
+
+def encode_edges16(e: "Edges") -> bytes:
+    words = encode_runs16(e.runs)
+    return encode_frame(MSG_EDGES16, struct.pack("<QIH", e.t_ns, e.dropped, len(e.runs)) +
+                        struct.pack(f"<{len(words)}H", *words))
+
+
+def decode_edges16(p: bytes) -> "Edges":
+    t, dropped, n = struct.unpack_from("<QIH", p)
+    words = struct.unpack_from(f"<{(len(p) - 14) // 2}H", p, 14)
+    return Edges(t, dropped, decode_runs16(words))
+
+
 @dataclass
 class Line:
     t_us: int
@@ -462,7 +512,30 @@ class TxLine:
                            self.d_any_min, self.d_any_max, self.v33, self.flags)
 
 
+@dataclass
+class PlayStatus:
+    state: int          # 0 idle, 1 buffering, 2 playing, 3 paused, 4 refused (line busy)
+    fifo_free: int
+    fifo_used: int
+    runs_played: int
+    underruns: int
+    last_seq: int
+
+    FMT = "<BIIIIH"
+    STATES = ["Idle", "Buffering", "Playing", "Paused", "Refused: line busy"]
+
+    @classmethod
+    def decode(cls, p: bytes) -> "PlayStatus":
+        return cls(*struct.unpack_from(cls.FMT, p))
+
+    def encode(self) -> bytes:
+        return struct.pack(self.FMT, self.state, self.fifo_free, self.fifo_used,
+                           self.runs_played, self.underruns, self.last_seq)
+
+
 CAP_GENERATOR = 1 << 5
+CAP_PLAYBACK = 1 << 6
+CAP_EDGES16 = 1 << 7
 SEQ_TX_OWN = 0xFFFFFFFF
 
 
@@ -470,16 +543,19 @@ DECODERS = {
     MSG_HELLO: Hello.decode,
     MSG_PACKET: Packet.decode,
     MSG_EDGES: Edges.decode,
+    MSG_EDGES16: decode_edges16,
     MSG_LINE: Line.decode,
     MSG_STATUS: Status.decode,
     MSG_GEN_STATUS: GenStatus.decode,
     MSG_TX_LINE: TxLine.decode,
+    MSG_PLAY_STATUS: PlayStatus.decode,
     MSG_LOG: Log.decode,
 }
 
 TYPE_OF = {Hello: MSG_HELLO, Packet: MSG_PACKET, Edges: MSG_EDGES, Line: MSG_LINE,
            Status: MSG_STATUS, Log: MSG_LOG,
-           GenStatus: MSG_GEN_STATUS, TxLine: MSG_TX_LINE}
+           GenStatus: MSG_GEN_STATUS, TxLine: MSG_TX_LINE,
+           PlayStatus: MSG_PLAY_STATUS}
 
 
 def decode_message(msg_type: int, payload: bytes):
@@ -532,3 +608,12 @@ def cmd_gen_levels(offset: int, values: bytes) -> bytes:
 
 def cmd_gen_rdm(cfg: RdmResponderConfig) -> bytes:
     return encode_frame(CMD_GEN_RDM, cfg.encode())
+
+
+def cmd_play_runs(seq: int, runs) -> bytes:
+    return encode_frame(CMD_PLAY_RUNS, struct.pack(f"<H{len(runs)}H", seq & 0xFFFF, *runs))
+
+
+def cmd_play_ctrl(cmd: int, prefill_ms: int = 200, force: bool = False) -> bytes:
+    return encode_frame(CMD_PLAY_CTRL, struct.pack("<BHB", cmd, prefill_ms,
+                                                   PLAY_FORCE if force else 0))

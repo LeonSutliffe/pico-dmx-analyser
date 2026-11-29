@@ -42,7 +42,7 @@ class Simulator:
         self.packets = 0
         self.framing = 0
         self.out = bytearray()
-        self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b111011, "Simulator"))
+        self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b11111011, "Simulator"))
         self.decoder = P.FrameDecoder()
         self.gen = P.GenConfig()
         self.gen_levels = bytearray(513)
@@ -52,13 +52,22 @@ class Simulator:
         self.gen_left = 0
         self.rdm_replies = 0
         self.demo_quiet_until = 0
+        self.play_fifo = []
+        self.play_cap = 32768
+        self.play_state = 0
+        self.play_played = 0
+        self.play_under = 0
+        self.play_seq = 0
+        self.play_prefill_ticks = 0
+        self.play_finish = False
+        self.play_log = []        # tests: every run actually played
         self.line_fault = "ok"   # demo: ok, short, gnd, contention, heavy, open
 
     # -------------------------------------------------------------- commands
     def write(self, data: bytes):
         for typ, pl in self.decoder.feed(data):
             if typ == P.CMD_GET_INFO:
-                self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b111011, "Simulator"))
+                self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b11111011, "Simulator"))
                 self._status()
             elif typ == P.CMD_SET_RELAYS and len(pl) >= 2:
                 self.term, self.bias = bool(pl[0]), bool(pl[1])
@@ -85,6 +94,26 @@ class Simulator:
                 self.gen_rdm = P.RdmResponderConfig.decode(pl)
                 self.rdm_step = 0
                 self._gen_status()
+            elif typ == P.CMD_PLAY_RUNS and len(pl) >= 2:
+                self.play_seq = struct.unpack_from("<H", pl)[0]
+                n = (len(pl) - 2) // 2
+                runs = struct.unpack_from(f"<{n}H", pl, 2)
+                room = self.play_cap - len(self.play_fifo)
+                self.play_fifo.extend(runs[:room])
+            elif typ == P.CMD_PLAY_CTRL and len(pl) >= 4:
+                cmd, prefill, _fl = struct.unpack_from("<BHB", pl)
+                if cmd == P.PLAY_STOP:
+                    self.play_state = 0
+                    self.play_fifo.clear()
+                elif cmd == P.PLAY_START:
+                    self.play_state = 1 if self.play_state != 3 else 2
+                    self.play_finish = False
+                    self.play_prefill_ticks = prefill * TICK_HZ // 1000
+                elif cmd == P.PLAY_PAUSE:
+                    self.play_state = 3
+                elif cmd == P.PLAY_FINISH:
+                    self.play_finish = True
+                self._play_status()
             elif typ == P.CMD_SEND_RDM:
                 self.out += P.encode_message(P.Log("SEND_RDM not supported by simulator"))
 
@@ -97,7 +126,10 @@ class Simulator:
     def advance(self, seconds: float):
         end = self.t_ns + int(seconds * 1e9)
         while self.t_ns < end:
-            if self.gen.run & 0x7F:
+            if self.play_state:
+                self._play(end)
+                self.demo_quiet_until = self.t_ns + 2_000_000_000
+            elif self.gen.run & 0x7F:
                 self._gen_packet()
                 self.demo_quiet_until = self.t_ns + 2_000_000_000
             elif self.t_ns < self.demo_quiet_until:
@@ -108,8 +140,10 @@ class Simulator:
                     self.next_rdm = self.t_ns + 400_000_000
                 self._dmx_packet()
             while self.next_line <= self.t_ns:
-                if self.gen.run & 0x7F:
+                if self.gen.run & 0x7F or self.play_state in (1, 2, 3):
                     self._tx_line(self.next_line)
+                if self.play_state:
+                    self._play_status()
                 self._line(self.next_line)
                 self.next_line += 100_000_000
             while self.next_status <= self.t_ns:
@@ -139,7 +173,7 @@ class Simulator:
             self.framing += 1
         if self.stream & P.STREAM_PACKET:
             self.out += P.encode_message(pkt)
-        if self.stream & P.STREAM_EDGES and n < 40:
+        if self.stream & (P.STREAM_EDGES | P.STREAM_EDGES16) and n < 40:
             self._edges(pkt)
         self.t_ns += length
         return pkt
@@ -170,10 +204,11 @@ class Simulator:
                 flags |= P.F_GLITCH
             elif k == 350:
                 bit = 4150
+        start = self.t_ns
         self._emit_packet(bytes(data), brk, mab, flags=flags, gap=gap, framing_errors=fe,
                           err_slot=es, glitches=gl, bit_ns=bit)
-        # pad to ~40 Hz refresh, with a little jitter
-        idle = 25_000_000 - (self.t_ns % 25_000_000) + self.rng.randint(-200_000, 200_000)
+        # ~40 Hz refresh from this packet's start, with a little jitter
+        idle = start + 25_000_000 - self.t_ns + self.rng.randint(-200_000, 200_000)
         if self.faults and f % 400 == 390:
             idle += 150_000_000                                # dropout
         self.t_ns += max(idle, 100_000)
@@ -277,6 +312,42 @@ class Simulator:
                 else:
                     self._resp(req, struct.pack(">H", 0x0000), resp_type=2)
         self.t_ns = max(self.t_ns, t0) + 500_000
+
+    def _play_status(self):
+        self.out += P.encode_message(P.PlayStatus(
+            self.play_state, self.play_cap - len(self.play_fifo), len(self.play_fifo),
+            self.play_played, self.play_under, self.play_seq))
+
+    def _play(self, end):
+        step_end = min(end, self.t_ns + 20_000_000)
+        if self.play_state == 1:
+            have = sum(r & P.RUN_MAX for r in self.play_fifo)
+            if have >= self.play_prefill_ticks or len(self.play_fifo) >= self.play_cap - 600:
+                self.play_state = 2
+            else:
+                self.t_ns = step_end
+                return
+        if self.play_state == 3:
+            self.t_ns = step_end
+            return
+        budget = (step_end - self.t_ns) * TICK_HZ / 1e9
+        i = 0
+        while i < len(self.play_fifo) and budget > 0:
+            r = self.play_fifo[i]
+            budget -= r & P.RUN_MAX
+            i += 1
+        if i:
+            self.play_log.extend(self.play_fifo[:i])
+            self.play_played += i
+            del self.play_fifo[:i]
+        if budget > 0 and not self.play_fifo:
+            if self.play_finish:
+                self.play_state = 0
+                self.play_finish = False
+                self._play_status()
+            else:
+                self.play_under += 1
+        self.t_ns = step_end
 
     def _gen_status(self):
         g = self.gen
@@ -398,7 +469,11 @@ class Simulator:
                 run(cur, n * BIT_NS)
                 cur, n = bit, 1
         run(cur, n * BIT_NS)
-        self.out += P.encode_message(P.Edges(pkt.t_ns, 0, runs[:240]))
+        e = P.Edges(pkt.t_ns, 0, runs[:240])
+        if self.stream & P.STREAM_EDGES16:
+            self.out += P.encode_edges16(e)
+        else:
+            self.out += P.encode_message(e)
 
     def _status(self):
         c = {k: 0 for k in P.STATUS_COUNTERS}
