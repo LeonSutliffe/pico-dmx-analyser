@@ -18,6 +18,7 @@
 #include "config.h"
 #include "capture.h"
 #include "shared.h"
+#include "txengine.h"
 
 #define RING_BITS  15                         // 32 KB
 #define RING_WORDS (1u << (RING_BITS - 2))    // 8192 runs, ~30 ms at the worst-case rate
@@ -36,6 +37,8 @@ static uint32_t overruns = 0;
 static bool last_level_high = true;   // level of the last completed run
 static bool flushed = true;
 static uint32_t last_stats_ms = 0;
+static uint64_t last_word_us = 0;
+static bool in_fast_flush = false;
 
 static EdgeBlock *edge_cur = nullptr;
 static uint32_t edge_pending_drop = 0;
@@ -72,10 +75,14 @@ static void build_program() {
 
 static void on_packet(const Packet &p, void *) {
   Packet *q = g_packets.write_slot();
-  if (!q) { dropped_packets++; return; }
-  memcpy(&q->h, &p.h, sizeof(p.h));
-  memcpy(q->slots, p.slots, p.h.stored_slots);
-  g_packets.commit();
+  if (q) {
+    memcpy(&q->h, &p.h, sizeof(p.h));
+    memcpy(q->slots, p.slots, p.h.stored_slots);
+    g_packets.commit();
+  } else {
+    dropped_packets++;
+  }
+  if (in_fast_flush) txe_on_request(p, last_word_us);
 }
 
 static void edge_commit() {
@@ -213,8 +220,18 @@ void capture_poll() {
   g_shared.rx_level = !last_level_high;
   uint32_t now = millis();
   if (any) {
+    last_word_us = time_us_64();
+    g_shared.edge_seen = true;
     g_shared.last_edge_ms = now;
     flushed = false;
+  } else if (!flushed && !last_level_high && txe_responder_listening() &&
+             decoder.open_start_code() == 0xCC && time_us_64() - last_word_us > 40) {
+    // Fake responder: an RDM request has to be answered within 2 ms, so
+    // finish it as soon as the line has been at mark for 40 us.
+    in_fast_flush = true;
+    decoder.flush(true);
+    in_fast_flush = false;
+    flushed = true;
   } else if (!flushed && now - g_shared.last_edge_ms > IDLE_FLUSH_MS) {
     // The line has sat at the opposite level of the last finished run.
     decoder.flush(!last_level_high);

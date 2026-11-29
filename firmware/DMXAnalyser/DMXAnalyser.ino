@@ -1,6 +1,7 @@
 // DMX / RDM analyser firmware for the Waveshare RP2350-Zero (rev K board).
 //
-// Core 1: PIO + DMA capture of the RS-485 receive line, DMX/RDM decoding.
+// Core 1: PIO + DMA capture of the RS-485 receive line, DMX/RDM decoding,
+//         and the transmit side (fault generator, fake RDM responder, SEND_RDM).
 // Core 0: USB link to the PC app, ADS1015 line monitor, relays.
 //
 // Build with the "Raspberry Pi Pico/RP2040/RP2350" core by Earle Philhower,
@@ -12,16 +13,24 @@
 #include "capture.h"
 #include "protocol.h"
 #include "linemon.h"
+#include "txengine.h"
+#include "runcodec.h"
 
 SpscQueue<Packet, 16> g_packets;
 SpscQueue<EdgeBlock, 24> g_edges;
 Shared g_shared;
+TxShared g_tx;
+PlayShared g_play;
 
 static uint8_t stream_mask = STREAM_DEFAULT;
 static bool term_on = false, bias_on = false;
 static bool was_connected = false;
 static uint32_t last_status_ms = 0;
-static uint16_t caps = 0x0001 | 0x0002 | 0x0008 | 0x0010;  // edges, ADC, relays, invert
+static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080;  // edges, ADC, RDM tx, relays, invert, generator, playback, EDGES16
+static uint32_t last_gen_status_ms = 0;
+static uint32_t last_play_status_ms = 0;
+static uint8_t play_esc = 0;          // PLAY_RUNS escape entries still to come
+static uint32_t play_esc_ticks = 0;
 
 static void set_relay(uint pin, bool on) {
   gpio_put(pin, on ? 0 : 1);  // LED chain is pulled low to switch on
@@ -36,13 +45,8 @@ static void pins_begin() {
     gpio_set_dir(p, true);
     gpio_set_drive_strength(p, GPIO_DRIVE_STRENGTH_12MA);
   }
-  // Receive only: driver disabled, TX idles at mark
-  gpio_init(PIN_DMX_EN);
-  gpio_put(PIN_DMX_EN, 0);
-  gpio_set_dir(PIN_DMX_EN, true);
-  gpio_init(PIN_DMX_TX);
-  gpio_put(PIN_DMX_TX, 1);
-  gpio_set_dir(PIN_DMX_TX, true);
+  // EN (GP3) and TX (GP0) are set up by the transmit engine on core 1.
+  // EN has a 10k pull-down, so the driver stays off until then.
 }
 
 static void read_stats(DecoderStats &s) {
@@ -96,6 +100,99 @@ static void send_status() {
   last_status_ms = millis();
 }
 
+static void send_gen_status() {
+  struct __attribute__((packed)) {
+    uint8_t running, refused;
+    uint32_t packets_sent, faults_sent, rdm_replies, rdm_requests;
+    uint8_t responder_on, muted, identify;
+  } m;
+  m.running = g_tx.running; m.refused = g_tx.refused;
+  m.packets_sent = g_tx.packets_sent; m.faults_sent = g_tx.faults_sent;
+  m.rdm_replies = g_tx.rdm_replies; m.rdm_requests = g_tx.rdm_requests;
+  m.responder_on = g_tx.responder_on; m.muted = g_tx.muted; m.identify = g_tx.identify;
+  proto_send(MSG_GEN_STATUS, &m, sizeof(m));
+  last_gen_status_ms = millis();
+}
+
+static void send_play_status() {
+  struct __attribute__((packed)) {
+    uint8_t state;
+    uint32_t fifo_free, fifo_used, runs_played, underruns;
+    uint16_t last_seq;
+  } m;
+  uint32_t used = g_play.wr - g_play.rd;
+  m.state = g_play.state;
+  m.fifo_free = PLAY_FIFO_N - used;
+  m.fifo_used = used;
+  m.runs_played = g_play.runs_played;
+  m.underruns = g_play.underruns;
+  m.last_seq = g_play.last_seq;
+  proto_send(MSG_PLAY_STATUS, &m, sizeof(m));
+  last_play_status_ms = millis();
+}
+
+static void play_append(const uint8_t *p, size_t n) {
+  uint16_t seq = p[0] | p[1] << 8;
+  size_t runs = (n - 2) / 2;
+  uint32_t wr = g_play.wr;
+  uint32_t free_ = PLAY_FIFO_N - (wr - g_play.rd);
+  size_t take = runs < free_ ? runs : free_;
+  uint32_t ticks = 0;
+  for (size_t i = 0; i < take; i++) {
+    uint16_t v = p[2 + 2 * i] | p[3 + 2 * i] << 8;
+    g_play.fifo[(wr + i) & (PLAY_FIFO_N - 1)] = v;
+    // Keep a running total of buffered time (for prefill)
+    if (play_esc) {
+      play_esc_ticks |= (play_esc == 2 ? v : (uint32_t)v << 16);
+      if (--play_esc == 0) ticks += play_esc_ticks > 0x40000000u ? 0x40000000u : play_esc_ticks;
+    } else if ((v & 0x7FFF) == 0) {
+      play_esc = 2;
+      play_esc_ticks = 0;
+    } else {
+      ticks += v & 0x7FFF;
+    }
+  }
+  g_play.in_ticks_lo = g_play.in_ticks_lo + ticks;
+  __dmb();
+  g_play.wr = wr + take;
+  g_play.last_seq = seq;
+  if (take < runs) g_play.overflows = g_play.overflows + (runs - take);
+}
+
+// EDGES as u16 runs: bit15 level, bits 0-14 ticks; a value with bits 0-14 = 0
+// is followed by the 32-bit tick count as two u16 (low, high).
+static void send_edges16(const EdgeBlock *e) {
+  static uint16_t out[520];
+  uint32_t hz = g_shared.tick_hz;
+  uint64_t t_ns = e->t_ns;
+  uint64_t chunk_ticks = 0;
+  uint16_t n = 0;
+  uint32_t dropped = e->dropped;
+  auto flush = [&]() {
+    if (!n) return;
+    struct __attribute__((packed)) { uint64_t t_ns; uint32_t dropped; uint16_t count; } h = {t_ns, dropped, n};
+    proto_send(MSG_EDGES16, &h, sizeof(h), out, n * sizeof(uint16_t));
+    t_ns += chunk_ticks * 1000000000ull / hz;
+    chunk_ticks = 0;
+    n = 0;
+    dropped = 0;
+  };
+  for (uint16_t i = 0; i < e->count; i++) {
+    uint32_t r = e->runs[i];
+    uint32_t ticks = r & 0x7FFFFFFF;
+    if (n + 3 > 512) flush();
+    n += run16_encode(r >> 31, ticks, out + n);
+    chunk_ticks += ticks ? ticks : 1;
+  }
+  flush();
+}
+
+// Wait (briefly) for core 1 to take a request
+static void wait_core1(volatile bool &pending) {
+  uint32_t t = millis();
+  while (pending && millis() - t < 50) delay(1);
+}
+
 static void on_command(uint8_t type, const uint8_t *p, size_t n) {
   switch (type) {
     case CMD_GET_INFO:
@@ -113,8 +210,8 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       break;
     case CMD_SET_STREAM:
       if (n >= 1) {
-        stream_mask = p[0] & (STREAM_PACKET | STREAM_EDGES | STREAM_LINE);
-        g_shared.edges_enabled = (stream_mask & STREAM_EDGES) != 0;
+        stream_mask = p[0] & (STREAM_PACKET | STREAM_EDGES | STREAM_LINE | STREAM_EDGES16);
+        g_shared.edges_enabled = (stream_mask & (STREAM_EDGES | STREAM_EDGES16)) != 0;
       }
       send_status();
       break;
@@ -139,7 +236,48 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       }
       break;
     case CMD_SEND_RDM:
-      proto_log("SEND_RDM is not supported by firmware %d.%d.%d", FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH);
+      if (n < 2 || n - 1 > sizeof(g_tx.send_buf)) { proto_log("SEND_RDM: bad length"); break; }
+      if (g_tx.send_pending) { proto_log("SEND_RDM: still sending the previous packet"); break; }
+      memcpy(g_tx.send_buf, p + 1, n - 1);   // p[0] = flags (reply is captured as a normal PACKET)
+      g_tx.send_len = n - 1;
+      g_tx.send_pending = true;
+      wait_core1(g_tx.send_pending);
+      if (g_tx.send_pending) proto_log("SEND_RDM: timed out");
+      else if (g_tx.send_result == 1) proto_log("SEND_RDM refused: generator is running");
+      else if (g_tx.send_result == 2) proto_log("SEND_RDM: bad length");
+      break;
+    case CMD_GEN_CONFIG:
+      if (n < sizeof(GenConfig)) { proto_log("GEN_CONFIG: need %u bytes", (unsigned)sizeof(GenConfig)); break; }
+      memcpy(&g_tx.cfg, p, sizeof(GenConfig));
+      g_tx.cfg_pending = true;
+      wait_core1(g_tx.cfg_pending);
+      if (g_tx.refused == 1) proto_log("generator refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
+      else if (g_tx.refused == 2) proto_log("generator refused: bad config");
+      send_gen_status();
+      break;
+    case CMD_GEN_LEVELS:
+      if (n >= 2) txe_set_levels((uint16_t)(p[0] | p[1] << 8), p + 2, (uint16_t)(n - 2));
+      break;
+    case CMD_PLAY_RUNS:
+      if (n >= 4) play_append(p, n);
+      break;
+    case CMD_PLAY_CTRL:
+      if (n < 1) break;
+      g_play.cmd = p[0];
+      g_play.prefill_ms = n >= 3 ? (uint16_t)(p[1] | p[2] << 8) : 200;
+      g_play.flags = n >= 4 ? p[3] : 0;
+      if (p[0] == 0) { play_esc = 0; }
+      g_play.cmd_pending = true;
+      wait_core1(g_play.cmd_pending);
+      if (g_play.state == 4) proto_log("playback refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
+      send_play_status();
+      break;
+    case CMD_GEN_RDM:
+      if (n < sizeof(RdmResponderConfig)) { proto_log("GEN_RDM: need %u bytes", (unsigned)sizeof(RdmResponderConfig)); break; }
+      memcpy(&g_tx.resp, p, sizeof(RdmResponderConfig));
+      g_tx.resp_pending = true;
+      wait_core1(g_tx.resp_pending);
+      send_gen_status();
       break;
     default:
       proto_log("unknown command 0x%02x", type);
@@ -182,21 +320,29 @@ void loop() {
           {e->t_ns, e->dropped, e->count};
       proto_send(MSG_EDGES, &h, sizeof(h), e->runs, e->count * sizeof(uint32_t));
     }
+    if (connected && (stream_mask & STREAM_EDGES16)) send_edges16(e);
     g_edges.release();
   }
 
   LineReport lr;
   if (linemon_poll(lr) && connected && (stream_mask & STREAM_LINE))
     proto_send(MSG_LINE, &lr, sizeof(lr));
+  TxLineReport tl;
+  if (linemon_tx_report(tl) && connected)
+    proto_send(MSG_TX_LINE, &tl, sizeof(tl));
 
   if (connected && millis() - last_status_ms >= STATUS_PERIOD_MS) send_status();
+  if (connected && (g_tx.running || g_tx.responder_on) && millis() - last_gen_status_ms >= 1000) send_gen_status();
+  if (connected && (g_tx.playing || g_play.wr != g_play.rd) && millis() - last_play_status_ms >= 50) send_play_status();
 }
 
 // ---- core 1 ----
 void setup1() {
   if (!capture_begin()) g_shared.capture_ok = false;
+  if (!txe_begin()) g_shared.capture_ok = false;
 }
 
 void loop1() {
   capture_poll();
+  txe_poll();
 }

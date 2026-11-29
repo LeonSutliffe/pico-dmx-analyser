@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <hardware/sync.h>
 #include "decoder.h"
+#include "generator.h"
+#include "rdm_responder.h"
 
 // Single-producer single-consumer queue. Core 1 writes, core 0 reads.
 template <typename T, uint32_t N>
@@ -40,6 +42,7 @@ struct Shared {
   volatile bool req_invert;     // wanted invert setting
   volatile bool invert;         // setting core 1 has applied
   volatile uint32_t last_edge_ms;
+  volatile bool edge_seen;      // any edge since boot (for the generator's line-busy check)
   volatile uint32_t tick_hz;
   volatile bool capture_ok;
   volatile bool rx_level;       // decoded line level now (true = mark)
@@ -48,3 +51,46 @@ struct Shared {
   volatile uint32_t stats_seq;  // odd while core 1 is writing
 };
 extern Shared g_shared;
+
+#define TX_WIN_N 8
+
+// Generator / fake responder / playback requests from core 0, applied by core 1
+struct TxShared {
+  volatile bool cfg_pending;
+  GenConfig cfg;
+  volatile bool resp_pending;
+  RdmResponderConfig resp;
+  volatile bool send_pending;      // SEND_RDM
+  uint8_t send_buf[260];
+  volatile uint16_t send_len;
+  volatile uint8_t send_result;    // 0 sent, 1 busy (generator running), 2 bad length
+  // state reported back
+  volatile uint8_t running;
+  volatile uint8_t refused;        // 0 ok, 1 line busy, 2 bad config
+  volatile uint32_t packets_sent, faults_sent, rdm_replies, rdm_requests;
+  volatile uint8_t responder_on, muted, identify;
+  // Times (uptime us) when the transmitter holds the line at mark, for the
+  // line monitor. Generator: slots 0/1 (packet playing now and the next one).
+  // Playback: slots 2..7 in rotation (long marks found in the replayed runs).
+  volatile uint8_t playing;        // playback active (buffering, playing or paused)
+  volatile uint32_t win_seq;       // odd while core 1 is writing
+  uint64_t win_from_us[TX_WIN_N], win_until_us[TX_WIN_N];
+};
+extern TxShared g_tx;
+
+// Playback of recorded line runs (PLAY_RUNS / PLAY_CTRL). Core 0 appends the
+// PC's u16 runs, core 1 turns them into TX words and plays them.
+#define PLAY_FIFO_N 65536            // runs (128 KB)
+struct PlayShared {
+  uint16_t fifo[PLAY_FIFO_N];
+  volatile uint32_t wr, rd;          // run counters (core 0 owns wr, core 1 owns rd)
+  volatile uint32_t in_ticks_lo;     // ticks appended (core 0), low 32 bits are enough for a difference
+  volatile uint32_t out_ticks_lo;    // ticks taken by core 1
+  volatile bool cmd_pending;
+  uint8_t cmd, flags;
+  uint16_t prefill_ms;
+  volatile uint8_t state;            // 0 idle, 1 buffering, 2 playing, 3 paused, 4 refused busy
+  volatile uint32_t runs_played, underruns, overflows;
+  volatile uint16_t last_seq;
+};
+extern PlayShared g_play;
