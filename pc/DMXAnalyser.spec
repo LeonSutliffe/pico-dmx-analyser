@@ -1,5 +1,6 @@
 # PyInstaller spec: one portable DMXAnalyser.exe, no install needed.
 # Build:  pyinstaller --noconfirm DMXAnalyser.spec
+import glob
 import os
 
 block_cipher = None
@@ -12,6 +13,8 @@ EXCLUDES = [
 a = Analysis(
     ["run.py"],
     pathex=[os.path.abspath(".")],
+    # Firmware packed in by CI (DMXAnalyser.uf2 + firmware-version.txt) for one-click update
+    datas=[(f, "firmware") for f in glob.glob("dmxanalyser/firmware/*")],
     hiddenimports=["serial.tools.list_ports_windows"],
     excludes=EXCLUDES,
     noarchive=False,

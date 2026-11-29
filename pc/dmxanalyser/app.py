@@ -25,6 +25,11 @@ from . import rdm as R
 from .logger import LongLogger
 from .playback_tab import PlaybackTab
 from .sources import SerialSource, SimSource, list_ports, read_log
+from .console_tab import ConsoleTab
+from .investigate_tab import InvestigateTab
+from . import firmware as FW
+from .firmware_dialog import FirmwareDialog
+from .standards_tab import StandardsTab
 from .gen_tab import GeneratorTab, LinePanel
 from .widgets import ChannelGrid
 
@@ -177,6 +182,11 @@ class MainWindow(QMainWindow):
         act_export.setToolTip("Export problems, packets or RDM log to CSV")
         act_export.triggered.connect(self.export_csv)
         tb.addAction(act_export)
+        tb.addSeparator()
+        self.act_fw = QAction("Update firmware…", self)
+        self.act_fw.setToolTip("Flash the firmware that comes with this app onto the analyser")
+        self.act_fw.triggered.connect(self.update_firmware)
+        tb.addAction(self.act_fw)
 
     def _build_status(self):
         sb = self.statusBar()
@@ -207,12 +217,18 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_packets(), "Packets")
         self.tabs.addTab(self._tab_logic(), "Logic")
         self.tabs.addTab(self._tab_line(), "Line")
+        self.standards_tab = StandardsTab(lambda: self.an)
+        self.tabs.addTab(self.standards_tab, "Standards")
+        self.investigate_tab = InvestigateTab(self._send, self.log, lambda: self.an)
+        self.tabs.addTab(self.investigate_tab, "Investigate")
         self.tabs.addTab(self._tab_log(), "Log")
         self.gen_tab = GeneratorTab(self._send, self.log)
         self.play_tab = PlaybackTab(self._send, self.log, self._tick_hz)
         self.line_panel = LinePanel()
         self.emu = QSplitter(Qt.Horizontal)
         self.emu_tabs = QTabWidget()
+        self.console_tab = ConsoleTab(self._send, self.log)
+        self.emu_tabs.addTab(self.console_tab, "Console")
         self.emu_tabs.addTab(self.gen_tab, "Generator")
         self.emu_tabs.addTab(self.play_tab, "Playback")
         self.emu.addWidget(self.emu_tabs)
@@ -520,6 +536,7 @@ class MainWindow(QMainWindow):
             c.setEnabled(True)
         self.gen_tab.set_connected(True)
         self.play_tab.set_connected(True)
+        self.console_tab.set_connected(True)
         self.line_panel.set_demo(getattr(src, "sim", None))
         self.st_conn.setText(f"Connected: {src.name}")
         self.log(f"Connected to {src.name}")
@@ -536,6 +553,7 @@ class MainWindow(QMainWindow):
                 pass
         self.gen_tab.set_connected(False)
         self.play_tab.set_connected(False)
+        self.console_tab.set_connected(False)
         self.btn_connect.setText("Connect")
         self.btn_demo.setEnabled(True)
         self.port_box.setEnabled(True)
@@ -574,6 +592,7 @@ class MainWindow(QMainWindow):
         self.pkt_rows = []
         self.last_edges = None
         self.hex_view.clear()
+        self.investigate_tab.clear()
         self._send(P.cmd_reset_stats())
         self._refresh(force=True)
 
@@ -692,6 +711,8 @@ class MainWindow(QMainWindow):
                          f"protocol v{msg.proto_version}")
                 self.gen_tab.set_supported(bool(msg.caps & P.CAP_GENERATOR))
                 self.play_tab.set_supported(bool(msg.caps & P.CAP_PLAYBACK))
+                self.investigate_tab.caps = msg.caps
+                self._check_fw(msg)
                 if msg.proto_version != P.PROTO_VERSION:
                     self.log(f"WARNING: app speaks protocol v{P.PROTO_VERSION}, "
                              f"device v{msg.proto_version}")
@@ -699,10 +720,13 @@ class MainWindow(QMainWindow):
                 self.log(f"Device: {msg.text}")
             elif isinstance(msg, P.Status):
                 self._sync_checks(msg)
+            elif isinstance(msg, P.Packet):
+                self.investigate_tab.feed(msg)
             elif isinstance(msg, P.Edges):
                 self.last_edges = msg
             elif isinstance(msg, P.GenStatus):
                 self.gen_tab.show_status(msg)
+                self.console_tab.show_status(msg)
             elif isinstance(msg, P.PlayStatus):
                 self.play_tab.show_status(msg)
             self.an.feed(msg, t)
@@ -710,6 +734,23 @@ class MainWindow(QMainWindow):
             self.an.tick(time.time())
         if not src.alive and src.error:
             self.disconnect_source(src.error)
+
+    def _check_fw(self, h: P.Hello):
+        b = FW.bundled()
+        if not b or not b[1] or getattr(self.source, "sim", None):
+            return
+        if tuple(h.fw_version) < b[1]:
+            self.act_fw.setText(f"Update firmware ({FW.fmt(b[1])})…")
+            self.log(f"Firmware {FW.fmt(b[1])} is available for this analyser "
+                     f"(it has {FW.fmt(tuple(h.fw_version))}). Press Update firmware.")
+        else:
+            self.act_fw.setText("Update firmware…")
+
+    def update_firmware(self):
+        if self.recorder:
+            QMessageBox.information(self, "Recording", "Stop recording before updating firmware.")
+            return
+        FirmwareDialog(self).exec()
 
     def _sync_checks(self, st: P.Status):
         for chk, val in ((self.chk_term, st.term_on), (self.chk_bias, st.bias_on),
@@ -731,7 +772,8 @@ class MainWindow(QMainWindow):
         if self.paused and not force:
             return
         [self._r_overview, self._r_channels, self._r_timing, self._r_rdm, self._r_packets,
-         self._r_logic, self._r_line, lambda: None][tab]()
+         self._r_logic, self._r_line, lambda: self.standards_tab.refresh(force),
+         lambda: self.investigate_tab.refresh(force), lambda: None][tab]()
 
     def _refresh_status(self):
         an = self.an

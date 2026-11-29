@@ -9,7 +9,9 @@ GitHub builds the exe on every push to `main`:
 Unzip and run `DMXAnalyser.exe`. Windows SmartScreen may warn the first time because the
 exe is not code-signed: click *More info → Run anyway*.
 
-Tag a commit `v0.1.0` (etc.) to get the exe attached to a GitHub Release.
+The same run compiles the firmware and packs it into the exe, so *Update firmware…* always
+offers the firmware that matches the app. Tag a commit `v0.1.0` (etc.) to get the exe and
+`DMXAnalyser.uf2` attached to a GitHub Release.
 
 ## Using it
 - Plug in the analyser, pick its COM port (marked "DMX analyser (Pico)") and press **Connect**.
@@ -20,15 +22,42 @@ Tag a commit `v0.1.0` (etc.) to get the exe attached to a GitHub Release.
   cut loses at most a few seconds), splits into parts (every N minutes or MB), can store only
   changes and faults for multi-day runs, writes `_events.csv` (problems as they happen) and
   `_stats.csv` (one line a minute), reconnects after a USB drop and stops below 1 GB free disk.
+- **Update firmware…** flashes the firmware that was built into this copy of the app: it
+  restarts the analyser into its USB bootloader, copies the file and reconnects, no BOOT button
+  needed. The app tells you in the Log when the analyser has older firmware than it carries.
+  *Flash from file…* takes any `DMXAnalyser.uf2`, and an analyser already in bootloader mode
+  (held BOOT while plugging in) is found too.
 - **Open log…** loads one or more parts back for analysis. **Export…** writes problems,
   packets or the RDM log to CSV.
 
 The window has two areas. **Analysis** (listening): Overview (health, timing vs spec, problem list), Channels (512-channel grid, flicker,
 channel history), Timing (refresh, break, MAB, jitter), RDM (device list, address overlaps,
 traffic with NACKs/timeouts/late replies), Packets (raw bytes), Logic (raw line edges),
-Line (A/B voltages, differential, common mode), Log. **Emulation** (sending): Generator and
-Playback, with a line check panel showing A/B levels while the analyser drives the line, and
+Line (A/B voltages, differential, common mode), Standards, Investigate, Log. **Emulation**
+(sending): Console, Generator and Playback, with a line check panel showing A/B levels while the analyser drives the line, and
 warnings for a short, a short to ground, a heavy or missing load, or another driver fighting.
+
+### Standards
+Analysis > Standards is a test report on the page: every check against DMX512-A (ANSI E1.11),
+RDM (ANSI E1.20) and RS-485 (TIA-485-A) with the limit, the measured min/avg/max and
+PASS / MARGINAL / FAIL / not seen, plus an overall verdict. *Copy as text* puts it on the
+clipboard. It covers everything since the last Clear.
+
+### Investigate
+For proprietary or odd traffic. *Packet groups* sorts everything on the line by start code,
+break or no break, and length, shows how often each appears and which packet it follows
+(so a reply without a break shows up as following its request), and for a group lists the
+packets, what each byte does (constant, counter, flag, ASCII…), a checksum guess (sum, XOR,
+CRC-8/16), and a diff with changed bytes highlighted. Name groups and byte fields; notes are
+kept in `DMX logs/protocol_notes.json`. *Other formats / baud rates* switches the analyser's
+decoder to other baud rates, parity and stop bits (needs firmware 0.4) or decodes captured raw
+edges on the PC with an automatic baud guess. *Probe* sends any hex frame with your own break,
+MAB, baud and gap, and lists what comes back.
+
+### Console
+Emulation > Console is a simple live desk: faders in pages of 24, master, flash buttons,
+blackout, a command line (`1-10 @ 50%`, `5 @ full`, `1,3 @ +10`, `all @ 0`), 8 scenes with
+fade time (Shift+click to store) and save/load of a show file.
 
 ### Playback
 Emulation > Playback sends a recording back out onto the line. **Exact** uses raw edges
@@ -60,6 +89,9 @@ python -m pytest tests   # needs pytest
 - `dmxanalyser/protocol.py` – USB framing and messages (see `../protocol/USB_PROTOCOL.md`)
 - `dmxanalyser/analysis.py` – timing checks against DMX512-A / E1.20 limits, problem detection
 - `dmxanalyser/rdm.py` – RDM decoding
+- `dmxanalyser/compliance.py` – the Standards report
+- `dmxanalyser/investigate.py` – grouping, byte statistics, checksum guess, soft UART
+- `dmxanalyser/firmware.py` – finding the bootloader drive and copying the UF2
 - `dmxanalyser/simulator.py` – fake analyser for demo mode and tests
 - `dmxanalyser/sources.py` – serial port, simulator, log files
 - `dmxanalyser/app.py`, `widgets.py` – the Qt user interface

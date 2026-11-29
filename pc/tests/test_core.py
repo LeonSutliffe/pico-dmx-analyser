@@ -321,3 +321,138 @@ def test_long_logger_changes_only(tmp_path):
     pk = load_recordings([small.path]).packets
     assert sum(1 for p in pk if p.break_ns < 88_000) == sum(
         1 for p in load_recordings([full.path]).packets if p.break_ns < 88_000) > 0
+
+
+def test_console_commands():
+    from dmxanalyser.console_tab import parse_command
+    lv = bytearray(513)
+    parse_command("1-10 @ 50%", lv)
+    assert lv[1] == lv[10] == 128 and lv[11] == 0
+    parse_command("5 @ full", lv)
+    assert lv[5] == 255
+    parse_command("1,3 @ +10", lv)
+    assert lv[1] == 138 and lv[3] == 138
+    parse_command("all @ 0", lv)
+    assert not any(lv)
+    assert parse_command("rubbish", lv).startswith("Use")
+
+
+def test_investigate_groups_and_checksums():
+    from dmxanalyser import investigate as I
+    inv = I.Investigator()
+    t = 0
+    for k in range(60):
+        dmx = P.Packet(k, t, 176000, 16000, 0, 22_000_000, 0, 0, 4_000_000, 513, 0, 0xFFFF, 0, 0,
+                       bytes(513))
+        inv.feed(dmx)
+        body = bytes([0x91, 0x12, 0x34, k & 0xFF, 7, 8])
+        cs = I._crc16(body, 0xA001, 0xFFFF, True)
+        reply = P.Packet(k, t + 22_000_000 + 300_000, 0, 0, 0, 400_000, 0, 0, 4_000_000, 8, 0,
+                         0xFFFF, 0, P.F_NO_BREAK, body + bytes([cs & 0xFF, cs >> 8]))
+        inv.feed(reply)
+        t += 25_000_000
+    assert len(inv.groups) == 2
+    g = inv.groups[(0x91, True, 8)]
+    assert g in inv.unusual()
+    assert "after 0x00/513B" in inv.follows(g) and "300 µs" in inv.follows(g)
+    st = I.byte_stats([d for _t, d, _p in g.packets])
+    assert st[0]["kind"] == "constant" and st[3]["kind"].startswith("counter")
+    assert any("MODBUS little-endian" in s for s in I.guess_checksum([d for _t, d, _p in g.packets]))
+    assert I.diff_bytes(b"\x01\x02\x03", b"\x01\x05\x03\x04") == [1, 3]
+    assert I.FieldNote(1, 2, "id", "u16 BE").decode(body) == str(0x1234)
+
+
+def test_soft_uart_any_baud():
+    from dmxanalyser import investigate as I
+    baud = 38400
+    bit = 1e9 / baud
+    msg = b"Hi\x00\xff"
+    segs, t = [], 0.0
+    def add(level, n):
+        nonlocal t
+        if segs and segs[-1][1] == level:
+            a, l, d = segs[-1]
+            segs[-1] = (a, l, d + n * bit)
+        else:
+            segs.append((t, level, n * bit))
+        t += n * bit
+    add(1, 20)
+    for b in msg:
+        add(0, 1)
+        for k in range(8):
+            add((b >> k) & 1, 1)
+        add(1, 1)                  # 8N1
+        add(1, 2)                  # idle
+    assert I.guess_baud(segs) == 38400
+    out = I.soft_uart(segs, baud)
+    assert bytes(b.value for b in out) == msg and not any(b.framing for b in out)
+
+
+def test_compliance_report():
+    from dmxanalyser.compliance import build_report, overall, FAIL, PASS
+    rows = build_report(run_sim(10, faults=False))
+    v = {r.item: r.verdict for r in rows}
+    assert v["Break"] == PASS and v["Framing (2 stop bits)"] == PASS
+    assert overall(rows)[1] == 0
+    rows = build_report(run_sim(30, faults=True))
+    v = {r.item: r.verdict for r in rows}
+    assert v["Break"] == FAIL and v["Framing (2 stop bits)"] == FAIL
+    assert v["Responder turnaround"] == FAIL and v["Bit time (250 kbit/s ±2%)"] == FAIL
+    assert overall(rows)[0].startswith("Does NOT")
+
+
+def test_firmware_update_helpers(tmp_path, monkeypatch):
+    import struct
+    from dmxanalyser import firmware as F
+
+    def uf2(fam, n=4):
+        out = b""
+        for i in range(n):
+            blk = struct.pack("<8I", F.UF2_MAGIC0, F.UF2_MAGIC1, 0x2000, 0x10000000 + 256 * i,
+                              256, i, n, fam)
+            out += blk + bytes(476) + struct.pack("<I", 0x0AB16F30)
+        return out
+    good = tmp_path / "ok.uf2"
+    good.write_bytes(uf2(0xE48BFF59))
+    old = tmp_path / "rp2040.uf2"
+    old.write_bytes(uf2(F.RP2040_FAMILY))
+    junk = tmp_path / "junk.uf2"
+    junk.write_bytes(b"x" * 1000)
+    assert F.check_uf2(str(good)) is None
+    assert "RP2040" in F.check_uf2(str(old))
+    assert F.check_uf2(str(junk))
+    assert F.parse_version("0.4.0\n") == (0, 4, 0) and F.parse_version("1.2") == (1, 2, 0)
+    assert F.parse_version("x") is None
+    # a fake bootloader drive
+    drive = tmp_path / "RP2350"
+    drive.mkdir()
+    (drive / "INFO_UF2.TXT").write_text("UF2 Bootloader v1.0\nModel: Raspberry Pi RP2350\n")
+    assert F._drive_ok(str(drive))
+    seen = []
+    F.copy_uf2(str(good), str(drive), seen.append)
+    assert (drive / F.UF2_NAME).read_bytes() == good.read_bytes() and seen[-1] == 1.0
+    # bundled firmware lookup
+    fw = tmp_path / "bundle" / "firmware"
+    fw.mkdir(parents=True)
+    (fw / F.UF2_NAME).write_bytes(good.read_bytes())
+    (fw / "firmware-version.txt").write_text("0.4.0\n")
+    monkeypatch.setattr(F, "_bundle_dirs", lambda: [str(fw)])
+    path, ver = F.bundled()
+    assert path.endswith(F.UF2_NAME) and ver == (0, 4, 0)
+
+
+def test_standards_page_text():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest = __import__("pytest")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from dmxanalyser.standards_tab import StandardsTab
+    app = QApplication.instance() or QApplication([])
+    an = run_sim(3, faults=False)
+    tab = StandardsTab(lambda: an)
+    tab.refresh(force=True)
+    assert tab.table.rowCount() == len(tab.rows) > 5
+    txt = tab.as_text()
+    assert "DMX512" in txt and "Standards check" in txt
+    assert app is not None

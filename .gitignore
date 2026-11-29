@@ -6,3 +6,4 @@ build/
 dist/
 *.spec.bak
 .pytest_cache/
+pc/dmxanalyser/firmware/

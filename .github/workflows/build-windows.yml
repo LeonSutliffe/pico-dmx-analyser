@@ -3,7 +3,7 @@ name: Build Windows app
 on:
   push:
     branches: [main]
-    paths: ["pc/**", "protocol/**", ".github/workflows/build-windows.yml"]
+    paths: ["pc/**", "protocol/**", "firmware/**", ".github/workflows/build-windows.yml"]
     tags: ["v*"]
   pull_request:
     paths: ["pc/**"]
@@ -12,8 +12,46 @@ on:
 permissions:
   contents: write
 
+env:
+  PICO_URL: https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json
+
 jobs:
+  # Compile the firmware so the exe can carry it for one-click updates.
+  firmware:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.arduino15
+          key: arduino-pico-${{ runner.os }}-v1
+      - name: Install the Raspberry Pi Pico/RP2040/RP2350 core
+        run: |
+          arduino-cli core update-index --additional-urls "$PICO_URL"
+          arduino-cli core install rp2040:rp2040 --additional-urls "$PICO_URL"
+      - name: Find the Waveshare RP2350 Zero board
+        run: |
+          FQBN=$(arduino-cli board listall --additional-urls "$PICO_URL" | grep -i "rp2350 zero" | grep -io "rp2040:rp2040:[a-z0-9_]*" | head -1)
+          if [ -z "$FQBN" ]; then FQBN=rp2040:rp2040:generic_rp2350; fi
+          echo "FQBN=$FQBN" >> "$GITHUB_ENV"
+      - name: Compile
+        run: arduino-cli compile --fqbn "$FQBN" --additional-urls "$PICO_URL" --output-dir build firmware/DMXAnalyser
+      - name: Collect UF2 and version
+        run: |
+          mkdir bundle
+          cp build/DMXAnalyser.ino.uf2 bundle/DMXAnalyser.uf2
+          grep -h "define FW_VERSION_\(MAJOR\|MINOR\|PATCH\)" firmware/DMXAnalyser/*.h | awk '{print $3}' | paste -sd. > bundle/firmware-version.txt
+          echo "Bundling firmware $(cat bundle/firmware-version.txt) for $FQBN"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundled-firmware
+          path: bundle/
+
   build:
+    needs: firmware
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     defaults:
       run:
@@ -27,6 +65,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller==6.16.0 pytest
+      - name: Get the firmware to pack in
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: bundled-firmware
+          path: pc/dmxanalyser/firmware
       - name: Test
         run: python -m pytest -q tests
       - name: Build portable exe
@@ -44,4 +88,6 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: pc/dist/DMXAnalyser.exe
+          files: |
+            pc/dist/DMXAnalyser.exe
+            pc/dmxanalyser/firmware/DMXAnalyser.uf2

@@ -33,6 +33,8 @@ CMD_GEN_LEVELS = 0x91
 CMD_GEN_RDM = 0x92
 CMD_PLAY_RUNS = 0x94
 CMD_PLAY_CTRL = 0x95
+CMD_SEND_FRAME = 0x96
+CMD_SET_DECODER = 0x97
 PLAY_STOP, PLAY_START, PLAY_PAUSE, PLAY_FINISH = 0, 1, 2, 3
 PLAY_FORCE = 0x80
 RUN_MAX = 0x7FFF
@@ -76,6 +78,7 @@ F_END_RDM_LEN = 1 << 10
 F_OVERRUN = 1 << 11
 F_BREAK_IN_SLOT = 1 << 12
 F_NO_MAB = 1 << 13
+F_PARITY_ERROR = 1 << 14
 F_TX_OWN = 1 << 15
 
 FLAG_NAMES = {
@@ -84,7 +87,7 @@ FLAG_NAMES = {
     F_STOP2_SHORT: "2nd stop bit short", F_RDM_CS_OK: "RDM checksum ok",
     F_RDM_CS_BAD: "RDM checksum bad", F_END_IDLE: "ended by idle",
     F_END_RDM_LEN: "ended at RDM length", F_OVERRUN: "overrun",
-    F_BREAK_IN_SLOT: "break in slot", F_NO_MAB: "no MAB", F_TX_OWN: "sent by analyser",
+    F_BREAK_IN_SLOT: "break in slot", F_NO_MAB: "no MAB", F_PARITY_ERROR: "parity error", F_TX_OWN: "sent by analyser",
 }
 
 
@@ -536,6 +539,8 @@ class PlayStatus:
 CAP_GENERATOR = 1 << 5
 CAP_PLAYBACK = 1 << 6
 CAP_EDGES16 = 1 << 7
+CAP_SEND_FRAME = 1 << 8
+CAP_SET_DECODER = 1 << 9
 SEQ_TX_OWN = 0xFFFFFFFF
 
 
@@ -617,3 +622,19 @@ def cmd_play_runs(seq: int, runs) -> bytes:
 def cmd_play_ctrl(cmd: int, prefill_ms: int = 200, force: bool = False) -> bytes:
     return encode_frame(CMD_PLAY_CTRL, struct.pack("<BHB", cmd, prefill_ms,
                                                    PLAY_FORCE if force else 0))
+
+
+SF_NO_BREAK, SF_INVERT, SF_PARITY_EVEN, SF_PARITY_ODD, SF_ONE_STOP, SF_7BIT = 1, 2, 4, 8, 16, 32
+
+
+def cmd_send_frame(data: bytes, flags: int = 0, break_ns: int = 176_000, mab_ns: int = 12_000,
+                   bit_ps: int = 4_000_000, interslot_us: int = 0, listen_ms: int = 50) -> bytes:
+    return encode_frame(CMD_SEND_FRAME, struct.pack("<BIIIHHH", flags, break_ns, mab_ns, bit_ps,
+                                                    interslot_us, listen_ms, len(data)) + data)
+
+
+def cmd_set_decoder(bit_ps: int = 0, data_bits: int = 8, parity: int = 0, stop_bits: int = 2,
+                    split_us: int = 0) -> bytes:
+    """bit_ps 0 = normal DMX. parity 0 none, 1 even, 2 odd."""
+    return encode_frame(CMD_SET_DECODER, struct.pack("<IBBBIB", bit_ps, data_bits, parity,
+                                                     stop_bits, split_us, 0))

@@ -36,6 +36,8 @@ class Simulator:
         self.next_line = 0
         self.next_status = 0
         self.next_rdm = 2_000_000_000
+        self.next_mfr = 1_500_000_000
+        self.mfr_count = 0
         self.rdm_step = 0
         self.tn = 0
         self.frame = 0
@@ -138,6 +140,9 @@ class Simulator:
                 if self.t_ns >= self.next_rdm:
                     self._rdm_transaction()
                     self.next_rdm = self.t_ns + 400_000_000
+                if self.faults and self.t_ns >= self.next_mfr:
+                    self._mfr_packet()
+                    self.next_mfr = self.t_ns + 700_000_000
                 self._dmx_packet()
             while self.next_line <= self.t_ns:
                 if self.gen.run & 0x7F or self.play_state in (1, 2, 3):
@@ -177,6 +182,23 @@ class Simulator:
             self._edges(pkt)
         self.t_ns += length
         return pkt
+
+    def _mfr_packet(self):
+        """A made-up proprietary exchange for the Investigate tab: a 0x91 manufacturer packet
+        (ESTA ID 0x7FF0, prototype range) and a reply sent without a break."""
+        self.mfr_count += 1
+        c = self.mfr_count
+        body = bytes([0x91, 0x7F, 0xF0, 0x01, (c >> 8) & 0xFF, c & 0xFF, 40 + (c // 3) % 5,
+                      0x00 if c % 7 else 0x04, 0x00, 0x00])
+        self._emit_packet(body + bytes([sum(body) & 0xFF]))
+        self.t_ns += 300_000
+        hours = 1234 + c // 10
+        rep = bytes([0xF0, 0x7F, 0xF0, 0x81, hours >> 8, hours & 0xFF, 0x55])
+        x = 0
+        for b in rep:
+            x ^= b
+        self._emit_packet(rep + bytes([x]), brk=0, mab=0, flags=P.F_NO_BREAK)
+        self.t_ns += 200_000
 
     def _dmx_packet(self):
         f = self.frame

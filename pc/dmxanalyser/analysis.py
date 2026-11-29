@@ -247,7 +247,8 @@ class Analyzer:
         self.total_flags = 0
         self.stats = {k: Stat() for k in (
             "break", "mab", "mbb", "period", "rate", "gap_max", "gap_min", "bit", "slots",
-            "rdm_break", "rdm_mab", "rdm_response", "cm", "diff")}
+            "rdm_break", "rdm_mab", "rdm_response", "cm", "diff", "rdm_ctl_break", "rdm_ctl_mab",
+            "rdm_rsp_break", "rdm_rsp_mab", "rdm_interslot")}
         self.last_dmx_t: float | None = None
         self.last_any_end_us: float | None = None
         self.last_rx_pc: float | None = None
@@ -535,6 +536,11 @@ class Analyzer:
         who = "Responder" if m.is_response else "Controller"
         self.stats["rdm_break"].add(t, brk)
         self.stats["rdm_mab"].add(t, mab)
+        side = "rsp" if m.is_response else "ctl"
+        self.stats[f"rdm_{side}_break"].add(t, brk)
+        self.stats[f"rdm_{side}_mab"].add(t, mab)
+        if p.gap_max_ns != P.UNKNOWN and p.n_slots > 1:
+            self.stats["rdm_interslot"].add(t, p.gap_max_ns / 1000)
         if not RDM_BREAK_MIN <= brk <= RDM_BREAK_MAX:
             notes.append(f"break {brk:.0f} µs")
             self.issue(f"rdm_break_{who}", WARNING, f"RDM {who.lower()} break out of spec",
