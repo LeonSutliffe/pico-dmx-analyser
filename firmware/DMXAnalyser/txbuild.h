@@ -43,6 +43,8 @@ struct TxPacketSpec {
   uint32_t bit_ps = 4000000;
   uint32_t interslot_ns = 0;
   uint8_t stop_bits = 2;
+  uint8_t data_bits = 8;            // 5..8
+  uint8_t parity = 0;               // 0 none, 1 even, 2 odd
   const uint8_t *slots = nullptr;   // slots[0] = start code
   uint16_t n = 0;
   // faults (0xFFFF = none)

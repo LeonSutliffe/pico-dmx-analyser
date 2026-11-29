@@ -29,6 +29,8 @@ enum : uint8_t {
   CMD_GEN_RDM        = 0x92,
   CMD_PLAY_RUNS      = 0x94,
   CMD_PLAY_CTRL      = 0x95,
+  CMD_SEND_FRAME     = 0x96,
+  CMD_SET_DECODER    = 0x97,
 };
 
 #define PROTO_MAX_BODY 1100

@@ -27,7 +27,7 @@ uptime when capture starts, so it compares directly with `uptime_us * 1000`.
 | proto_version | u8 | = 1 |
 | fw_version | u8[3] | major, minor, patch |
 | tick_hz | u32 | capture tick rate, e.g. 150000000 |
-| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit, bit3 relays, bit4 invert, bit5 generator + fake responder, bit6 playback, bit7 EDGES16 |
+| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit, bit3 relays, bit4 invert, bit5 generator + fake responder, bit6 playback, bit7 EDGES16, bit8 SEND_FRAME, bit9 SET_DECODER |
 | board | char[16] | NUL-padded, "RP2350-Zero revK" |
 
 ### 0x10 PACKET (one per received DMX/RDM packet)
@@ -67,6 +67,7 @@ flags:
 - bit11 OVERRUN: capture fell behind, timings in this packet may be wrong
 - bit12 BREAK_IN_SLOT: a break interrupted a slot
 - bit13 NO_MAB: break with no slots after it (break followed by another break)
+- bit14 PARITY_ERROR: a slot failed its parity check (only when SET_DECODER sets parity)
 - bit15 TX_OWN: sent by the analyser itself (SEND_RDM or fake responder reply)
 
 RDM turnaround = next packet `t_ns` minus (`t_ns` + `length_ns`) of the request.
@@ -135,7 +136,7 @@ values are averages of bits, not bit levels.
 | 0x82 | SET_STREAM | mask:u8 bit0 PACKET, bit1 EDGES, bit2 LINE, bit3 EDGES16. Default after boot 0x05 |
 | 0x83 | SEND_RDM | flags:u8 (unused yet), data:u8[n] whole packet from the start code, checksum included (sent as given, so bad packets are possible). Sent once with break 176 us and MAB 12 us, then the device listens; the reply comes as a normal PACKET. Echoed as PACKET with TX_OWN. Firmware 0.2+ |
 | 0x84 | SET_TIME | reserved |
-| 0x85 | REBOOT_BOOTSEL | magic:u32 = 0xB007B007, reboots to UF2 bootloader for firmware update |
+| 0x85 | REBOOT_BOOTSEL | magic:u32 = 0xB007B007. Reboots into the RP2350 ROM USB bootloader (arduino-pico `rp2040.rebootToBootloader()`, which calls the ROM's reset_usb_boot), so the drive RP2350 appears with INFO_UF2.TXT. Copy DMXAnalyser.uf2 onto it and the board restarts with the new firmware |
 | 0x86 | SET_INVERT | on:u8. Decode the line inverted (for reversed A/B) |
 | 0x87 | RESET_STATS | none. Zeroes STATUS counters and packet seq |
 
@@ -303,6 +304,39 @@ a recording that runs dry in the middle of a break makes a longer break. Keep
 prefill at 200 ms or more. At 44 Hz with full universes, busy data is up to about
 225,000 runs/s (450 KB/s as u16), typical DMX far less; USB full speed carries about
 1 MB/s.
+
+## Protocol investigation
+
+For equipment that talks something other than DMX/RDM (proprietary start codes,
+replies without a break, other baud rates or framing).
+
+- Any start code, and any bytes that arrive without a break, already come through
+  as PACKET (NO_BREAK flag). EDGES/EDGES16 can run at the same time as PACKET for
+  a bit-exact view (SET_STREAM 0x0B = PACKET + EDGES16, or 0x0F with LINE).
+- **SET_DECODER** changes the serial format the device decodes, and can split
+  packets on idle gaps (for protocols without breaks).
+- **SEND_FRAME** sends any frame in any format, then listens; the reply comes back
+  as PACKET (and EDGES16 if on).
+
+| type | name | payload |
+|---|---|---|
+| 0x96 | SEND_FRAME | header `<BIIIHHH` (19 bytes) + data:u8[n]. flags:u8 (bit0 no break, bit1 invert output, bit2 parity even, bit3 parity odd, bit4 1 stop bit (else 2), bit5 7 data bits (else 8)), break_ns:u32, mab_ns:u32, bit_ps:u32 (0 = 4000000), interslot_us:u16 (mark between slots, us), listen_ms:u16, n:u16, then n data bytes (1..600, sent as given: no start code is added). Refused (LOG) while the generator or playback runs. Echoed as PACKET with TX_OWN. For listen_ms afterwards, received packets are closed 3 slot times after the line goes idle, so each reply arrives at once as its own PACKET |
+| 0x97 | SET_DECODER | `<IBBBIB` (12 bytes): bit_ps:u32 (0 = DMX default, else 1000000..1000000000), data_bits:u8 (5..8), parity:u8 (0 none, 1 even, 2 odd), stop_bits:u8 (1..2, only the first is checked), split_us:u32 (0 off; otherwise a mark between slots longer than this ends the packet and the next byte starts a new NO_BREAK packet), flags:u8 (0). Resets the decoder state; replies STATUS. A low longer than data+parity+3 bits counts as a break. Short break/MAB flags only apply in DMX format |
+
+## Live console
+
+Uses the generator: GEN_CONFIG with run = 1 and fault = 0, then GEN_LEVELS whenever
+faders move (no rate limit; a whole universe fits in one message). New levels go
+out within one to two packets (packet N+1 is built while N plays).
+
+## Firmware update
+
+`.github/workflows/build-firmware.yml` builds `firmware/DMXAnalyser` with arduino-cli
+for the Waveshare RP2350 Zero and uploads the artifact **firmware-uf2** containing
+`DMXAnalyser.uf2` and `firmware-version.txt` (e.g. `0.4.0`, from
+`firmware/DMXAnalyser/version.h`, the same version HELLO reports). Tagged builds (v*)
+attach both to the release. The app sends REBOOT_BOOTSEL, waits for the RP2350 drive,
+copies the UF2, and reconnects.
 
 ## Notes
 - Device never transmits on the line unless SEND_RDM or the generator / fake RDM responder is enabled.

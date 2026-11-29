@@ -26,6 +26,7 @@ enum : uint16_t {
   PF_CAPTURE_OVERRUN = 1u << 11, // capture buffer fell behind; timings may be wrong
   PF_BREAK_IN_SLOT   = 1u << 12, // a break started in the middle of a slot
   PF_NO_MAB          = 1u << 13, // break followed by another break, or no slots
+  PF_PARITY_ERROR    = 1u << 14, // a slot failed its parity check (only with parity set)
   PF_TX_OWN          = 1u << 15, // sent by the analyser itself (echo of its own transmission)
 };
 
@@ -73,9 +74,23 @@ struct DecoderStats {
 
 typedef void (*PacketSink)(const Packet &pkt, void *ctx);
 
+// Serial format. The default is DMX: 250 kbit/s, 8 data bits, no parity, 2 stop bits.
+struct __attribute__((packed)) DecoderFormat {
+  uint32_t bit_ps;      // bit time in picoseconds (4000000 = 250 kbit/s); 0 = DMX default
+  uint8_t data_bits;    // 5..8
+  uint8_t parity;       // 0 none, 1 even, 2 odd
+  uint8_t stop_bits;    // 1 or 2 (expected; only the first is checked)
+  uint32_t split_us;    // close a packet when the line idles this long between slots (0 = off, DMX)
+  uint8_t flags;        // reserved, 0
+};
+
 class DmxDecoder {
 public:
   void begin(uint32_t tick_hz, PacketSink sink, void *ctx);
+  // Change the serial format (also resets the decoder state). Returns false if invalid.
+  bool set_format(const DecoderFormat &f);
+  const DecoderFormat &format() const { return fmt_; }
+  bool packet_open() const { return pkt_open_; }
   void reset();  // clears state and counters, keeps the timeline
 
   // One complete run: the line was `high` for `ticks` system clock ticks.
@@ -109,9 +124,15 @@ private:
   PacketSink sink_ = nullptr;
   void *ctx_ = nullptr;
   uint32_t hz_ = 150000000;
+  void apply_format();
+  DecoderFormat fmt_{};
+  bool dmx_ = true;               // DMX timing rules (short break / MAB flags) apply
+  uint8_t nsamp_ = 10;            // samples per slot: start, data, parity, first stop
+  uint8_t data_mask_ = 0xFF;
+  uint64_t split_ = 0;            // ticks
   uint32_t bit_ = 600;            // ticks per bit
-  uint32_t sample_[10];           // sample point offsets for start, 8 data, stop 1
-  uint32_t byte_len_ = 6600;      // 11 bits
+  uint32_t sample_[12];           // sample point offsets
+  uint32_t byte_len_ = 6600;      // whole slot incl. stop bits
   uint64_t break_min_ = 0;        // a low run this long is a break (44 us)
   uint64_t break_spec_ = 0;       // 88 us
   uint64_t mab_spec_ = 0;         // 8 us
@@ -137,4 +158,5 @@ private:
   uint64_t slot_start_ = 0;
   uint8_t sample_idx_ = 0;
   uint16_t bits_ = 0;
+  uint16_t parity_errors_ = 0;
 };
