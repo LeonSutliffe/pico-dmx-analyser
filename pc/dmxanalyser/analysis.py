@@ -161,6 +161,7 @@ class Analyzer:
         self.rdm_log.clear()
         self.line_hist.clear()
         self.edges.clear()
+        self.frame_hist: deque = deque(maxlen=4000)
         self.issues: dict[str, Issue] = {}
         self.devices: dict[int, Device] = {}
         self.dmx = bytearray(513)
@@ -239,7 +240,7 @@ class Analyzer:
                 self.lost_reported = True
                 t = (self.packets[-1].t_us - (self.t0_us or 0)) / 1e6 if self.packets else 0
                 self.issue("los", ERROR, "Loss of signal", "No packets for more than 1.25 s", t)
-        if self.pending and gap > 0.05:
+        if self.pending and gap > 0.5:
             self._no_response(self.pending)
             self.pending = None
 
@@ -256,12 +257,19 @@ class Analyzer:
                 self.issue("seq_gap", WARNING, "Analyser skipped packets",
                            f"{lost} packet(s) not delivered over USB", t)
         self.last_seq = p.seq
+        if self.pending is not None and not p.flags & P.F_NO_BREAK:
+            is_resp = p.start_code == R.SC_RDM and len(p.data) > 20 and p.data[20] & 1
+            if not is_resp or p.t_us - self.pending.end_us > RDM_CONTROLLER_TIMEOUT * 4:
+                self._no_response(self.pending)
+                self.pending = None
         sc = p.start_code
         self.sc_counts[sc] = self.sc_counts.get(sc, 0) + 1
         brk = p.break_ns / 1000
         mab = p.mab_ns / 1000
 
-        if p.flags & P.F_FRAMING_ERROR:
+        is_dub_reply = bool(p.flags & P.F_NO_BREAK) and self.pending is not None and \
+            self.pending.msg.pid == R.PID_DISC_UNIQUE_BRANCH
+        if p.flags & P.F_FRAMING_ERROR and not is_dub_reply:
             self.total_flags += 1
             self.issue("framing", ERROR, "Framing errors",
                        f"{p.framing_errors} bad stop bit(s), first at slot {p.err_slot} "
@@ -311,7 +319,7 @@ class Analyzer:
             if sc != 0x00:
                 self.issue(f"asc_{sc:02X}", INFO, f"Start code 0x{sc:02X} seen", sc_name(sc), t)
 
-        self.last_any_end_us = p.t_us + p.end_ns / 1000
+        self.last_any_end_us = p.end_ns / 1000
 
     def _prev_break_packet(self):
         for q in list(self.packets)[-2::-1][:4]:
@@ -392,7 +400,7 @@ class Analyzer:
                 v, a, b = data[ch], f1[ch], f2[ch]
                 if v != a:
                     self.changes[ch] += 1
-                if v == b and abs(a - v) >= 16:
+                if abs(v - b) <= 4 and abs(a - v) >= 16 and abs(a - b) >= 16:
                     self.blips[ch] += 1
                     blip_ch += 1
             if blip_ch:
@@ -405,6 +413,7 @@ class Analyzer:
                     self.issue("conflict_data", ERROR, "Possible two DMX sources",
                                "Many channels flip between two sets of values on alternate packets", t)
         frames.append(bytes(data[:n]))
+        self.frame_hist.append((t, frames[-1]))
         self.dmx[:n] = data[:n]
         self.dmx_slots = n - 1
 
@@ -447,7 +456,7 @@ class Analyzer:
         else:
             if self.pending is not None:
                 self._no_response(self.pending)
-            end_us = p.t_us + p.end_ns / 1000
+            end_us = p.end_ns / 1000
             if not R.is_broadcast(m.dest):
                 self.pending = PendingRequest(m, end_us, t)
             elif m.pid == R.PID_DISC_UNIQUE_BRANCH:

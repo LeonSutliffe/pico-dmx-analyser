@@ -1,0 +1,26 @@
+# PyInstaller spec: one portable DMXAnalyser.exe, no install needed.
+# Build:  pyinstaller --noconfirm DMXAnalyser.spec
+import os
+
+block_cipher = None
+EXCLUDES = [
+    "tkinter", "matplotlib", "scipy", "pandas", "IPython", "PyQt5", "PyQt6", "PySide2",
+    "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtWebEngineCore",
+    "PySide6.QtMultimedia", "PySide6.QtPdf", "PySide6.Qt3DCore", "PySide6.QtSql",
+]
+
+a = Analysis(
+    ["run.py"],
+    pathex=[os.path.abspath(".")],
+    hiddenimports=["serial.tools.list_ports_windows"],
+    excludes=EXCLUDES,
+    noarchive=False,
+)
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+exe = EXE(
+    pyz, a.scripts, a.binaries, a.datas, [],
+    name="DMXAnalyser",
+    console=False,
+    upx=False,
+    icon=None,
+)

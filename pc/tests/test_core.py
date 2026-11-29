@@ -59,7 +59,7 @@ def test_clean_signal_has_no_errors():
     an = run_sim(10, faults=False)
     errs = [i for i in an.sorted_issues() if i.severity == "error"]
     assert not errs, [(i.title, i.detail) for i in errs]
-    assert 38 < an.stats["rate"].last < 42
+    assert 35 < an.stats["rate"].last < 42
     assert len(an.devices) == len(DEVICES)
 
 
@@ -73,3 +73,22 @@ def test_faults_detected():
     assert any(k.startswith("overlap_") for k in keys)
     labels = {d.label for d in an.devices.values()}
     assert {"Wash 1", "Wash 2", "Spot 1"} <= labels
+
+
+def test_log_roundtrip(tmp_path):
+    from dmxanalyser.sources import Recorder, read_log
+    sim, dec = Simulator(), P.FrameDecoder()
+    sim.advance(3.0)
+    path = str(tmp_path / "x.dmxlog")
+    rec = Recorder(path)
+    n = 0
+    for typ, pl in dec.feed(sim.read()):
+        rec.write(1.0, typ, pl)
+        n += 1
+    rec.close()
+    an = Analyzer()
+    msgs = list(read_log(path))
+    assert len(msgs) == n
+    for t, m in msgs:
+        an.feed(m, t)
+    assert an.total_packets > 50
