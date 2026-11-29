@@ -4,7 +4,7 @@
 
 #include "version.h"
 #define PROTO_VERSION    1
-#define BOARD_NAME       "RP2350-Zero revK"
+#define ANALYSER_BOARD_NAME "RP2350-Zero revK"   // (the core defines its own BOARD_NAME)
 
 // RS-485 module. If no data ever decodes, TXD/RXD on the module may be named
 // from the other side: swap these two numbers instead of rewiring.

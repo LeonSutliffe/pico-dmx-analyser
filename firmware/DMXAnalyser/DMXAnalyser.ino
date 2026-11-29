@@ -73,7 +73,7 @@ static void send_hello() {
   h.fw[0] = FW_VERSION_MAJOR; h.fw[1] = FW_VERSION_MINOR; h.fw[2] = FW_VERSION_PATCH;
   h.tick_hz = g_shared.tick_hz;
   h.caps = caps;
-  strncpy(h.board, BOARD_NAME, sizeof(h.board));
+  strncpy(h.board, ANALYSER_BOARD_NAME, sizeof(h.board));
   proto_send(MSG_HELLO, &h, sizeof(h));
 }
 

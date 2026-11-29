@@ -178,9 +178,8 @@ A to ground, a second driver, ground offset. Each gives the right flag. It passe
 
 ## Not done yet / limits
 
-- Not compiled against the real Arduino core yet (the cloud session could not
-  install it); the decoder is tested, the Pico-specific parts were only
-  syntax-checked. Expect possibly a small compile fix on first build.
+- It compiles cleanly on GitHub for the Waveshare RP2350 Zero (about 76 KB of
+  flash, 272 KB of 512 KB RAM), but hasn't run on real hardware yet.
 - The analyser can't hear its own transmissions (single EN pin), so generator
   output isn't shown as PACKETs. SEND_RDM and responder replies are echoed
   from what was sent, not measured.
