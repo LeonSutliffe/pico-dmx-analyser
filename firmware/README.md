@@ -1,7 +1,8 @@
 # DMX analyser firmware (RP2350-Zero, rev K board)
 
-Version 0.1.0. Passive analyser: it listens to the DMX line and never
-transmits (the RS-485 driver stays disabled, EN low).
+Version 0.2.0. Analyser, plus a DMX fault generator and a fake RDM responder
+for testing other testers and fixtures. It only transmits when the PC app
+asks it to.
 
 ## What it does
 
@@ -23,6 +24,27 @@ transmits (the RS-485 driver stays disabled, EN low).
 - **Relays:** termination (GP7) and RDM bias (GP6), active low, 12 mA drive.
 - **Reversed A/B:** a SET_INVERT command decodes the line inverted.
 
+### Fault generator (firmware 0.2)
+
+- Sends DMX with exact, drift-free timing from a second PIO program (one clock,
+  6.7 ns, resolution). Packet N+1 is built while packet N plays, so packets follow
+  each other without gaps.
+- Settings: start code, slot count (0 to 600), break, MAB, bit time, mark between
+  slots, refresh period plus random jitter, 2/1/0 stop bits, a packet count.
+- One fault at a time, in 1 of every N packets: framing error at a slot, glitch
+  (in a slot gap or the MAB), dropped packet, odd break or MAB, long slot gap,
+  break in the middle of a slot, odd start code, odd slot count, corrupted
+  channel, off-spec bit rate.
+- It refuses to start if another source was seen on the line in the last
+  1.5 s, unless the PC sets FORCE.
+- **Fake RDM responder:** answers discovery, mute/un-mute, DEVICE_INFO, labels,
+  start address and identify, with fault modes: late reply, bad checksum, no
+  reply, NACK everything, wrong transaction number, wrong length, ignore mute.
+- **SEND_RDM:** the PC can send any RDM packet (including broken ones) and see
+  the reply.
+- The RS-485 module has one EN pin, so the analyser can't listen while it is
+  transmitting. In generator mode it drives the line the whole time.
+
 The USB protocol is in `../protocol/USB_PROTOCOL.md` (COBS frames with CRC over
 USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
 
@@ -35,8 +57,13 @@ USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
 | `DMXAnalyser/capture.cpp` | PIO program, DMA ring, feeds the decoder |
 | `DMXAnalyser/decoder.cpp` | DMX/RDM decoding and timing, no Pico code (tested on a PC) |
 | `DMXAnalyser/linemon.cpp` | ADS1015 line monitor |
+| `DMXAnalyser/txengine.cpp` | TX PIO program and DMA, runs the generator, responder and SEND_RDM on core 1 |
+| `DMXAnalyser/txbuild.cpp` | turns packets into exact level runs for the TX PIO (no Pico code) |
+| `DMXAnalyser/generator.cpp` | generator settings and faults (no Pico code) |
+| `DMXAnalyser/rdm_responder.cpp` | fake RDM responder (no Pico code) |
 | `DMXAnalyser/protocol.cpp` | COBS + CRC framing |
 | `tests/test_decoder.cpp` | PC test of the decoder with simulated DMX, RDM, errors |
+| `tests/test_generator.cpp` | PC loopback test: every generator fault and the responder, decoded by the analyser's own decoder |
 | `host/dmx_monitor.py` | command-line monitor for bench testing |
 
 ## Build and flash with Arduino IDE 2
@@ -93,12 +120,23 @@ It builds waveforms (full universes, short break/MAB, framing errors, glitch,
 1 stop bit, RDM request plus a discovery reply without a break, +2 % bit rate)
 and checks every field. It passes.
 
+```
+g++ -std=gnu++17 -O2 -I../DMXAnalyser test_generator.cpp ../DMXAnalyser/decoder.cpp ../DMXAnalyser/txbuild.cpp ../DMXAnalyser/generator.cpp ../DMXAnalyser/rdm_responder.cpp -o test_generator
+./test_generator
+```
+
+This one plays every generator fault through the analyser's own decoder and
+checks the decoder sees exactly that fault, and checks the fake responder's
+replies (checksum, discovery encoding, mute, fault modes). It passes.
+
 ## Not done yet / limits
 
 - Not compiled against the real Arduino core yet (the cloud session could not
   install it); the decoder is tested, the Pico-specific parts were only
   syntax-checked. Expect possibly a small compile fix on first build.
-- No RDM transmit (SEND_RDM) yet: the analyser is listen-only.
+- The analyser can't hear its own transmissions (single EN pin), so generator
+  output isn't shown as PACKETs. SEND_RDM and responder replies are echoed
+  from what was sent, not measured.
 - A level held for more than about 28 s produces one tiny spurious run when
   the PIO counter wraps (counted as a glitch).
 - Overrun detection is a heuristic (ring more than 3/4 full); the decoder

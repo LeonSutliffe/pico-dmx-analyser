@@ -26,6 +26,7 @@ enum : uint16_t {
   PF_CAPTURE_OVERRUN = 1u << 11, // capture buffer fell behind; timings may be wrong
   PF_BREAK_IN_SLOT   = 1u << 12, // a break started in the middle of a slot
   PF_NO_MAB          = 1u << 13, // break followed by another break, or no slots
+  PF_TX_OWN          = 1u << 15, // sent by the analyser itself (echo of its own transmission)
 };
 
 #define DMX_NONE32 0xFFFFFFFFu
@@ -88,6 +89,8 @@ public:
   void mark_overrun() { if (pkt_open_) pkt_.h.flags |= PF_CAPTURE_OVERRUN; }
 
   uint64_t now_ticks() const { return now_; }
+  // Start code of the packet being received, or -1
+  int open_start_code() const { return (pkt_open_ && pkt_.h.slot_count) ? pkt_.slots[0] : -1; }
   void set_now_ticks(uint64_t t) { now_ = t; }  // align the timeline with uptime
   uint64_t ticks_to_ns(uint64_t t) const;
   DecoderStats stats;

@@ -1,6 +1,7 @@
 // DMX / RDM analyser firmware for the Waveshare RP2350-Zero (rev K board).
 //
-// Core 1: PIO + DMA capture of the RS-485 receive line, DMX/RDM decoding.
+// Core 1: PIO + DMA capture of the RS-485 receive line, DMX/RDM decoding,
+//         and the transmit side (fault generator, fake RDM responder, SEND_RDM).
 // Core 0: USB link to the PC app, ADS1015 line monitor, relays.
 //
 // Build with the "Raspberry Pi Pico/RP2040/RP2350" core by Earle Philhower,
@@ -12,16 +13,19 @@
 #include "capture.h"
 #include "protocol.h"
 #include "linemon.h"
+#include "txengine.h"
 
 SpscQueue<Packet, 16> g_packets;
 SpscQueue<EdgeBlock, 24> g_edges;
 Shared g_shared;
+TxShared g_tx;
 
 static uint8_t stream_mask = STREAM_DEFAULT;
 static bool term_on = false, bias_on = false;
 static bool was_connected = false;
 static uint32_t last_status_ms = 0;
-static uint16_t caps = 0x0001 | 0x0002 | 0x0008 | 0x0010;  // edges, ADC, relays, invert
+static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020;  // edges, ADC, RDM tx, relays, invert, generator
+static uint32_t last_gen_status_ms = 0;
 
 static void set_relay(uint pin, bool on) {
   gpio_put(pin, on ? 0 : 1);  // LED chain is pulled low to switch on
@@ -36,13 +40,8 @@ static void pins_begin() {
     gpio_set_dir(p, true);
     gpio_set_drive_strength(p, GPIO_DRIVE_STRENGTH_12MA);
   }
-  // Receive only: driver disabled, TX idles at mark
-  gpio_init(PIN_DMX_EN);
-  gpio_put(PIN_DMX_EN, 0);
-  gpio_set_dir(PIN_DMX_EN, true);
-  gpio_init(PIN_DMX_TX);
-  gpio_put(PIN_DMX_TX, 1);
-  gpio_set_dir(PIN_DMX_TX, true);
+  // EN (GP3) and TX (GP0) are set up by the transmit engine on core 1.
+  // EN has a 10k pull-down, so the driver stays off until then.
 }
 
 static void read_stats(DecoderStats &s) {
@@ -96,6 +95,26 @@ static void send_status() {
   last_status_ms = millis();
 }
 
+static void send_gen_status() {
+  struct __attribute__((packed)) {
+    uint8_t running, refused;
+    uint32_t packets_sent, faults_sent, rdm_replies, rdm_requests;
+    uint8_t responder_on, muted, identify;
+  } m;
+  m.running = g_tx.running; m.refused = g_tx.refused;
+  m.packets_sent = g_tx.packets_sent; m.faults_sent = g_tx.faults_sent;
+  m.rdm_replies = g_tx.rdm_replies; m.rdm_requests = g_tx.rdm_requests;
+  m.responder_on = g_tx.responder_on; m.muted = g_tx.muted; m.identify = g_tx.identify;
+  proto_send(MSG_GEN_STATUS, &m, sizeof(m));
+  last_gen_status_ms = millis();
+}
+
+// Wait (briefly) for core 1 to take a request
+static void wait_core1(volatile bool &pending) {
+  uint32_t t = millis();
+  while (pending && millis() - t < 50) delay(1);
+}
+
 static void on_command(uint8_t type, const uint8_t *p, size_t n) {
   switch (type) {
     case CMD_GET_INFO:
@@ -139,7 +158,34 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       }
       break;
     case CMD_SEND_RDM:
-      proto_log("SEND_RDM is not supported by firmware %d.%d.%d", FW_VERSION_MAJOR, FW_VERSION_MINOR, FW_VERSION_PATCH);
+      if (n < 2 || n - 1 > sizeof(g_tx.send_buf)) { proto_log("SEND_RDM: bad length"); break; }
+      if (g_tx.send_pending) { proto_log("SEND_RDM: still sending the previous packet"); break; }
+      memcpy(g_tx.send_buf, p + 1, n - 1);   // p[0] = flags (reply is captured as a normal PACKET)
+      g_tx.send_len = n - 1;
+      g_tx.send_pending = true;
+      wait_core1(g_tx.send_pending);
+      if (g_tx.send_pending) proto_log("SEND_RDM: timed out");
+      else if (g_tx.send_result == 1) proto_log("SEND_RDM refused: generator is running");
+      else if (g_tx.send_result == 2) proto_log("SEND_RDM: bad length");
+      break;
+    case CMD_GEN_CONFIG:
+      if (n < sizeof(GenConfig)) { proto_log("GEN_CONFIG: need %u bytes", (unsigned)sizeof(GenConfig)); break; }
+      memcpy(&g_tx.cfg, p, sizeof(GenConfig));
+      g_tx.cfg_pending = true;
+      wait_core1(g_tx.cfg_pending);
+      if (g_tx.refused == 1) proto_log("generator refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
+      else if (g_tx.refused == 2) proto_log("generator refused: bad config");
+      send_gen_status();
+      break;
+    case CMD_GEN_LEVELS:
+      if (n >= 2) txe_set_levels((uint16_t)(p[0] | p[1] << 8), p + 2, (uint16_t)(n - 2));
+      break;
+    case CMD_GEN_RDM:
+      if (n < sizeof(RdmResponderConfig)) { proto_log("GEN_RDM: need %u bytes", (unsigned)sizeof(RdmResponderConfig)); break; }
+      memcpy(&g_tx.resp, p, sizeof(RdmResponderConfig));
+      g_tx.resp_pending = true;
+      wait_core1(g_tx.resp_pending);
+      send_gen_status();
       break;
     default:
       proto_log("unknown command 0x%02x", type);
@@ -190,13 +236,16 @@ void loop() {
     proto_send(MSG_LINE, &lr, sizeof(lr));
 
   if (connected && millis() - last_status_ms >= STATUS_PERIOD_MS) send_status();
+  if (connected && (g_tx.running || g_tx.responder_on) && millis() - last_gen_status_ms >= 1000) send_gen_status();
 }
 
 // ---- core 1 ----
 void setup1() {
   if (!capture_begin()) g_shared.capture_ok = false;
+  if (!txe_begin()) g_shared.capture_ok = false;
 }
 
 void loop1() {
   capture_poll();
+  txe_poll();
 }

@@ -10,6 +10,7 @@ enum : uint8_t {
   MSG_EDGES  = 0x11,
   MSG_LINE   = 0x20,
   MSG_STATUS = 0x30,
+  MSG_GEN_STATUS = 0x31,
   MSG_LOG    = 0x7F,
 
   CMD_GET_INFO       = 0x80,
@@ -20,6 +21,9 @@ enum : uint8_t {
   CMD_REBOOT_BOOTSEL = 0x85,
   CMD_SET_INVERT     = 0x86,
   CMD_RESET_STATS    = 0x87,
+  CMD_GEN_CONFIG     = 0x90,
+  CMD_GEN_LEVELS     = 0x91,
+  CMD_GEN_RDM        = 0x92,
 };
 
 #define PROTO_MAX_BODY 1100

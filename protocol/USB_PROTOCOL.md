@@ -27,7 +27,7 @@ uptime when capture starts, so it compares directly with `uptime_us * 1000`.
 | proto_version | u8 | = 1 |
 | fw_version | u8[3] | major, minor, patch |
 | tick_hz | u32 | capture tick rate, e.g. 150000000 |
-| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit (not yet), bit3 relays, bit4 invert |
+| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit, bit3 relays, bit4 invert, bit5 generator + fake responder |
 | board | char[16] | NUL-padded, "RP2350-Zero revK" |
 
 ### 0x10 PACKET (one per received DMX/RDM packet)
@@ -67,7 +67,7 @@ flags:
 - bit11 OVERRUN: capture fell behind, timings in this packet may be wrong
 - bit12 BREAK_IN_SLOT: a break interrupted a slot
 - bit13 NO_MAB: break with no slots after it (break followed by another break)
-- bit15 TX_OWN: reserved, sent by the analyser itself (when SEND_RDM exists)
+- bit15 TX_OWN: sent by the analyser itself (SEND_RDM or fake responder reply)
 
 RDM turnaround = next packet `t_ns` minus (`t_ns` + `length_ns`) of the request.
 
@@ -117,7 +117,7 @@ values are averages of bits, not bit levels.
 | 0x80 | GET_INFO | none, reply HELLO + STATUS |
 | 0x81 | SET_RELAYS | term:u8 (0/1), bias:u8 (0/1) |
 | 0x82 | SET_STREAM | mask:u8 bit0 PACKET, bit1 EDGES, bit2 LINE. Default after boot 0x05 |
-| 0x83 | SEND_RDM | flags:u8 (bit0 expect response), data:u8[n]. Not in firmware 0.1: replies with LOG "not supported" |
+| 0x83 | SEND_RDM | flags:u8 (unused yet), data:u8[n] whole packet from the start code, checksum included (sent as given, so bad packets are possible). Sent once with break 176 us and MAB 12 us, then the device listens; the reply comes as a normal PACKET. Echoed as PACKET with TX_OWN. Firmware 0.2+ |
 | 0x84 | SET_TIME | reserved |
 | 0x85 | REBOOT_BOOTSEL | magic:u32 = 0xB007B007, reboots to UF2 bootloader for firmware update |
 | 0x86 | SET_INVERT | on:u8. Decode the line inverted (for reversed A/B) |
@@ -126,9 +126,17 @@ values are averages of bits, not bit levels.
 ## Generator (fault injection) – draft v1, PC thread proposal
 
 Turns the analyser into a DMX source with controllable faults, to test other testers
-and fixtures. While the generator runs the device drives EN high only for its own
-packets and keeps receiving between them, so normal PACKET messages still arrive
-(own packets flagged TX_OWN where the receiver sees them).
+and fixtures. The RS-485 module has a single EN pin for driver and receiver, so
+the analyser **cannot hear the line while it transmits**. A DMX source has to hold
+the line at mark between packets, so while the generator runs EN stays high and no
+PACKET messages arrive from the line. Progress is in GEN_STATUS. The fake RDM
+responder and SEND_RDM raise EN only for their own packet and listen the rest of
+the time; each packet they send is echoed as a PACKET with flags bit15 TX_OWN
+(seq = 0xFFFFFFFF, timing fields are the nominal values sent).
+
+The generator and the fake responder don't run at the same time: the responder
+only answers while the generator is stopped. SEND_RDM is refused (LOG) while the
+generator runs.
 
 Safety: if the line has had traffic in the last 1.5 s that was not ours, GEN_CONFIG
 with run != 0 is refused (LOG "line busy") unless `run` bit7 FORCE is set.
@@ -137,7 +145,7 @@ FORCE is how you deliberately emulate two sources on one line.
 | type | name | payload |
 |---|---|---|
 | 0x90 | GEN_CONFIG | GenConfig (44 bytes, below). Applies at the next packet boundary |
-| 0x91 | GEN_LEVELS | offset:u16 (0 = start code slot, 1 = channel 1), values:u8[n] |
+| 0x91 | GEN_LEVELS | offset:u16 (0 = start code slot, ignored; 1 = channel 1), values:u8[n]. Up to 600 slots; a whole universe fits in one message (command frames up to 1300 bytes) |
 | 0x92 | GEN_RDM | RdmResponder (below). Fake RDM device on the line |
 
 GenConfig `<BBHIIIIIBBIBBHHII`:
@@ -148,7 +156,7 @@ GenConfig `<BBHIIIIIBBIBBHHII`:
 | n_slots | u16 | data slots after the start code, 0..600 (over 512 = overlong packet test) |
 | break_ns | u32 | e.g. 176000 |
 | mab_ns | u32 | e.g. 12000 |
-| bit_ps | u32 | 4000000 nominal (250 kbaud) |
+| bit_ps | u32 | 4000000 nominal (250 kbaud). Allowed 1000000..100000000 |
 | interslot_ns | u32 | extra mark between slots, 0 normal |
 | period_ns | u32 | break-to-break; if shorter than the packet, send back-to-back with mbb 0 |
 | stop_bits | u8 | 2 normal, 1 or 0 (missing) |
@@ -173,7 +181,13 @@ fault codes:
 - 8 START_CODE: this packet uses start code fault_param & 0xFF
 - 9 SLOT_COUNT: this packet has fault_param slots (alternating gives "two sources" pattern)
 - 10 CORRUPT: XOR channel fault_slot with fault_param & 0xFF for this one packet (flicker)
-- 11 BIT_RATE: this packet uses bit time fault_param ps
+- 11 BIT_RATE: this packet uses bit time fault_param ps (1000000..100000000)
+
+Timing resolution is one system clock (6.7 ns at 150 MHz) and does not drift: bit
+edges are placed from picosecond totals. Packet N+1 is built while N plays, so a
+new GEN_CONFIG takes effect one or two packets later. GLITCH with a mark shorter
+than glitch + 2 us stretches that mark. BREAK_IN_DATA sends the start bit and three
+bits of the next slot, then the next packet's break.
 
 RdmResponder `<B6sHHBBHB32s`:
 | field | type | notes |
@@ -192,14 +206,23 @@ Supported PIDs when normal: DISC_UNIQUE_BRANCH, DISC_MUTE, DISC_UN_MUTE, DEVICE_
 DEVICE_LABEL, DMX_START_ADDRESS (GET/SET), IDENTIFY_DEVICE, SUPPORTED_PARAMETERS;
 everything else NACK UNKNOWN_PID.
 
-### 0x31 GEN_STATUS (device -> PC, 1 Hz while running and after each GEN command)
+### 0x31 GEN_STATUS (device -> PC, 1 Hz while the generator or responder is on, and after each GEN command)
+`<BBIIIIBBB`, 22 bytes:
 | field | type | notes |
 |---|---|---|
-| running | u8 | |
-| refused | u8 | 0 ok, 1 line busy, 2 bad config |
-| packets_sent | u32 | |
-| faults_sent | u32 | |
+| running | u8 | generator transmitting |
+| refused | u8 | result of the last GEN_CONFIG: 0 ok, 1 line busy, 2 bad config |
+| packets_sent | u32 | generator packets sent (dropped ones not counted) |
+| faults_sent | u32 | packets with the fault applied (DROP included) |
 | rdm_replies | u32 | sent by the fake responder |
+| rdm_requests | u32 | valid RDM requests the fake responder saw |
+| responder_on | u8 | |
+| muted | u8 | fake responder is discovery-muted |
+| identify | u8 | IDENTIFY_DEVICE state set by the controller |
+
+The fake responder answers 200 us after the request if delay_us = 0. In mode
+BAD_LENGTH the message length byte is one more than the bytes sent. SUPPORTED_PARAMETERS
+lists DEVICE_LABEL; SOFTWARE_VERSION_LABEL is also answered.
 
 ## Notes
 - Device never transmits on the line unless SEND_RDM or the generator / fake RDM responder is enabled.

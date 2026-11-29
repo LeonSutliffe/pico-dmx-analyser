@@ -66,14 +66,14 @@ void proto_log(const char *fmt, ...) {
   proto_send(MSG_LOG, buf, n);
 }
 
-static uint8_t rxbuf[300];
+static uint8_t rxbuf[1300];   // GEN_LEVELS with 512 values fits
 static size_t rxlen = 0;
 static bool rx_overflow = false;
 
 static void rx_frame(CommandHandler handler) {
   if (rx_overflow || rxlen == 0) return;
   // COBS decode in place
-  uint8_t out[300];
+  static uint8_t out[1300];
   size_t o = 0, i = 0;
   while (i < rxlen) {
     uint8_t code = rxbuf[i++];
