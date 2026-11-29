@@ -1,7 +1,7 @@
 # DMX analyser firmware (RP2350-Zero, rev K board)
 
-Version 0.2.0. Analyser, plus a DMX fault generator and a fake RDM responder
-for testing other testers and fixtures. It only transmits when the PC app
+Version 0.3.0. Analyser, plus a DMX fault generator, a fake RDM responder and
+playback of recordings, for testing other testers and fixtures. It only transmits when the PC app
 asks it to.
 
 ## What it does
@@ -45,6 +45,25 @@ asks it to.
 - The RS-485 module has one EN pin, so the analyser can't listen while it is
   transmitting. In generator mode it drives the line the whole time.
 
+### Line check while transmitting (firmware 0.3)
+
+The ADC is too slow to follow the data, so while the generator or playback runs
+the firmware times its readings into the idle mark between packets, where it
+knows the line should be A high, B low. It reports A, B and A-B at mark every
+100 ms (TX_LINE) and flags an A-B short, A pulled to ground, B pulled up, heavy
+or missing termination, a ground offset, and another driver fighting the line.
+It needs about 0.55 ms of mark per reading, so back-to-back packets can't be checked.
+
+### Record and playback (firmware 0.3)
+
+- **Record:** the PC records the raw line timing with EDGES16 (half the size of
+  EDGES, so it keeps up with a busy universe).
+- **Play back:** the PC streams the runs back (PLAY_RUNS) into a 65,536-run
+  buffer and the TX PIO replays them to the clock (6.7 ns), so every fault in the
+  recording comes out exactly as it was. Prefill, pause, finish and stop are
+  supported; if the PC can't keep up the line is held at mark and an underrun is
+  counted.
+
 The USB protocol is in `../protocol/USB_PROTOCOL.md` (COBS frames with CRC over
 USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
 
@@ -61,9 +80,11 @@ USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
 | `DMXAnalyser/txbuild.cpp` | turns packets into exact level runs for the TX PIO (no Pico code) |
 | `DMXAnalyser/generator.cpp` | generator settings and faults (no Pico code) |
 | `DMXAnalyser/rdm_responder.cpp` | fake RDM responder (no Pico code) |
+| `DMXAnalyser/runcodec.h` | u16 run format for EDGES16 and playback |
 | `DMXAnalyser/protocol.cpp` | COBS + CRC framing |
 | `tests/test_decoder.cpp` | PC test of the decoder with simulated DMX, RDM, errors |
-| `tests/test_generator.cpp` | PC loopback test: every generator fault and the responder, decoded by the analyser's own decoder |
+| `tests/test_generator.cpp` | PC loopback test: every generator fault, the responder, and record/playback through the u16 run format, decoded by the analyser's own decoder |
+| `tests/test_linemon.cpp` | line monitor timing and fault flags against a simulated ADS1015 (uses `tests/stubs/`) |
 | `host/dmx_monitor.py` | command-line monitor for bench testing |
 
 ## Build and flash with Arduino IDE 2
@@ -127,7 +148,16 @@ g++ -std=gnu++17 -O2 -I../DMXAnalyser test_generator.cpp ../DMXAnalyser/decoder.
 
 This one plays every generator fault through the analyser's own decoder and
 checks the decoder sees exactly that fault, and checks the fake responder's
-replies (checksum, discovery encoding, mute, fault modes). It passes.
+replies (checksum, discovery encoding, mute, fault modes), and a recording
+with a fault played back through the u16 run format. It passes.
+
+```
+g++ -std=gnu++17 -O1 -Istubs -I../DMXAnalyser test_linemon.cpp ../DMXAnalyser/linemon.cpp -o test_linemon
+./test_linemon
+```
+
+Simulates the ADS1015 and a generator: normal line, A-B short, heavy load,
+A to ground, a second driver, ground offset. Each gives the right flag. It passes.
 
 ## Not done yet / limits
 

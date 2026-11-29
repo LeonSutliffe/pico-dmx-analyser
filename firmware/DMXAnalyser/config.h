@@ -3,7 +3,7 @@
 #pragma once
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 2
+#define FW_VERSION_MINOR 3
 #define FW_VERSION_PATCH 0
 #define PROTO_VERSION    1
 #define BOARD_NAME       "RP2350-Zero revK"
@@ -37,4 +37,5 @@
 #define STREAM_PACKET 0x01
 #define STREAM_EDGES  0x02
 #define STREAM_LINE   0x04
+#define STREAM_EDGES16 0x08
 #define STREAM_DEFAULT (STREAM_PACKET | STREAM_LINE)

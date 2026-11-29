@@ -8,9 +8,12 @@ enum : uint8_t {
   MSG_HELLO  = 0x01,
   MSG_PACKET = 0x10,
   MSG_EDGES  = 0x11,
+  MSG_EDGES16 = 0x12,
   MSG_LINE   = 0x20,
+  MSG_TX_LINE = 0x21,
   MSG_STATUS = 0x30,
   MSG_GEN_STATUS = 0x31,
+  MSG_PLAY_STATUS = 0x32,
   MSG_LOG    = 0x7F,
 
   CMD_GET_INFO       = 0x80,
@@ -24,6 +27,8 @@ enum : uint8_t {
   CMD_GEN_CONFIG     = 0x90,
   CMD_GEN_LEVELS     = 0x91,
   CMD_GEN_RDM        = 0x92,
+  CMD_PLAY_RUNS      = 0x94,
+  CMD_PLAY_CTRL      = 0x95,
 };
 
 #define PROTO_MAX_BODY 1100

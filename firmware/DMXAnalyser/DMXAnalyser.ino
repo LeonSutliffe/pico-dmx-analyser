@@ -14,18 +14,23 @@
 #include "protocol.h"
 #include "linemon.h"
 #include "txengine.h"
+#include "runcodec.h"
 
 SpscQueue<Packet, 16> g_packets;
 SpscQueue<EdgeBlock, 24> g_edges;
 Shared g_shared;
 TxShared g_tx;
+PlayShared g_play;
 
 static uint8_t stream_mask = STREAM_DEFAULT;
 static bool term_on = false, bias_on = false;
 static bool was_connected = false;
 static uint32_t last_status_ms = 0;
-static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020;  // edges, ADC, RDM tx, relays, invert, generator
+static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080;  // edges, ADC, RDM tx, relays, invert, generator, playback, EDGES16
 static uint32_t last_gen_status_ms = 0;
+static uint32_t last_play_status_ms = 0;
+static uint8_t play_esc = 0;          // PLAY_RUNS escape entries still to come
+static uint32_t play_esc_ticks = 0;
 
 static void set_relay(uint pin, bool on) {
   gpio_put(pin, on ? 0 : 1);  // LED chain is pulled low to switch on
@@ -109,6 +114,79 @@ static void send_gen_status() {
   last_gen_status_ms = millis();
 }
 
+static void send_play_status() {
+  struct __attribute__((packed)) {
+    uint8_t state;
+    uint32_t fifo_free, fifo_used, runs_played, underruns;
+    uint16_t last_seq;
+  } m;
+  uint32_t used = g_play.wr - g_play.rd;
+  m.state = g_play.state;
+  m.fifo_free = PLAY_FIFO_N - used;
+  m.fifo_used = used;
+  m.runs_played = g_play.runs_played;
+  m.underruns = g_play.underruns;
+  m.last_seq = g_play.last_seq;
+  proto_send(MSG_PLAY_STATUS, &m, sizeof(m));
+  last_play_status_ms = millis();
+}
+
+static void play_append(const uint8_t *p, size_t n) {
+  uint16_t seq = p[0] | p[1] << 8;
+  size_t runs = (n - 2) / 2;
+  uint32_t wr = g_play.wr;
+  uint32_t free_ = PLAY_FIFO_N - (wr - g_play.rd);
+  size_t take = runs < free_ ? runs : free_;
+  uint32_t ticks = 0;
+  for (size_t i = 0; i < take; i++) {
+    uint16_t v = p[2 + 2 * i] | p[3 + 2 * i] << 8;
+    g_play.fifo[(wr + i) & (PLAY_FIFO_N - 1)] = v;
+    // Keep a running total of buffered time (for prefill)
+    if (play_esc) {
+      play_esc_ticks |= (play_esc == 2 ? v : (uint32_t)v << 16);
+      if (--play_esc == 0) ticks += play_esc_ticks > 0x40000000u ? 0x40000000u : play_esc_ticks;
+    } else if ((v & 0x7FFF) == 0) {
+      play_esc = 2;
+      play_esc_ticks = 0;
+    } else {
+      ticks += v & 0x7FFF;
+    }
+  }
+  g_play.in_ticks_lo = g_play.in_ticks_lo + ticks;
+  __dmb();
+  g_play.wr = wr + take;
+  g_play.last_seq = seq;
+  if (take < runs) g_play.overflows = g_play.overflows + (runs - take);
+}
+
+// EDGES as u16 runs: bit15 level, bits 0-14 ticks; a value with bits 0-14 = 0
+// is followed by the 32-bit tick count as two u16 (low, high).
+static void send_edges16(const EdgeBlock *e) {
+  static uint16_t out[520];
+  uint32_t hz = g_shared.tick_hz;
+  uint64_t t_ns = e->t_ns;
+  uint64_t chunk_ticks = 0;
+  uint16_t n = 0;
+  uint32_t dropped = e->dropped;
+  auto flush = [&]() {
+    if (!n) return;
+    struct __attribute__((packed)) { uint64_t t_ns; uint32_t dropped; uint16_t count; } h = {t_ns, dropped, n};
+    proto_send(MSG_EDGES16, &h, sizeof(h), out, n * sizeof(uint16_t));
+    t_ns += chunk_ticks * 1000000000ull / hz;
+    chunk_ticks = 0;
+    n = 0;
+    dropped = 0;
+  };
+  for (uint16_t i = 0; i < e->count; i++) {
+    uint32_t r = e->runs[i];
+    uint32_t ticks = r & 0x7FFFFFFF;
+    if (n + 3 > 512) flush();
+    n += run16_encode(r >> 31, ticks, out + n);
+    chunk_ticks += ticks ? ticks : 1;
+  }
+  flush();
+}
+
 // Wait (briefly) for core 1 to take a request
 static void wait_core1(volatile bool &pending) {
   uint32_t t = millis();
@@ -132,8 +210,8 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       break;
     case CMD_SET_STREAM:
       if (n >= 1) {
-        stream_mask = p[0] & (STREAM_PACKET | STREAM_EDGES | STREAM_LINE);
-        g_shared.edges_enabled = (stream_mask & STREAM_EDGES) != 0;
+        stream_mask = p[0] & (STREAM_PACKET | STREAM_EDGES | STREAM_LINE | STREAM_EDGES16);
+        g_shared.edges_enabled = (stream_mask & (STREAM_EDGES | STREAM_EDGES16)) != 0;
       }
       send_status();
       break;
@@ -179,6 +257,20 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       break;
     case CMD_GEN_LEVELS:
       if (n >= 2) txe_set_levels((uint16_t)(p[0] | p[1] << 8), p + 2, (uint16_t)(n - 2));
+      break;
+    case CMD_PLAY_RUNS:
+      if (n >= 4) play_append(p, n);
+      break;
+    case CMD_PLAY_CTRL:
+      if (n < 1) break;
+      g_play.cmd = p[0];
+      g_play.prefill_ms = n >= 3 ? (uint16_t)(p[1] | p[2] << 8) : 200;
+      g_play.flags = n >= 4 ? p[3] : 0;
+      if (p[0] == 0) { play_esc = 0; }
+      g_play.cmd_pending = true;
+      wait_core1(g_play.cmd_pending);
+      if (g_play.state == 4) proto_log("playback refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
+      send_play_status();
       break;
     case CMD_GEN_RDM:
       if (n < sizeof(RdmResponderConfig)) { proto_log("GEN_RDM: need %u bytes", (unsigned)sizeof(RdmResponderConfig)); break; }
@@ -228,15 +320,20 @@ void loop() {
           {e->t_ns, e->dropped, e->count};
       proto_send(MSG_EDGES, &h, sizeof(h), e->runs, e->count * sizeof(uint32_t));
     }
+    if (connected && (stream_mask & STREAM_EDGES16)) send_edges16(e);
     g_edges.release();
   }
 
   LineReport lr;
   if (linemon_poll(lr) && connected && (stream_mask & STREAM_LINE))
     proto_send(MSG_LINE, &lr, sizeof(lr));
+  TxLineReport tl;
+  if (linemon_tx_report(tl) && connected)
+    proto_send(MSG_TX_LINE, &tl, sizeof(tl));
 
   if (connected && millis() - last_status_ms >= STATUS_PERIOD_MS) send_status();
   if (connected && (g_tx.running || g_tx.responder_on) && millis() - last_gen_status_ms >= 1000) send_gen_status();
+  if (connected && (g_tx.playing || g_play.wr != g_play.rd) && millis() - last_play_status_ms >= 50) send_play_status();
 }
 
 // ---- core 1 ----

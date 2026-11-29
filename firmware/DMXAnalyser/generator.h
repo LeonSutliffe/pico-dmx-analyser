@@ -47,6 +47,11 @@ public:
   bool build_next(TxRunBuf &tx);
   bool running() const { return (cfg_.run & 0x7F) == 1 || ((cfg_.run & 0x7F) == 2 && sent_ < cfg_.count); }
 
+  // Timing of the packet just built: mark (idle) window is [last_mark_from_ps, last_total_ps)
+  // from the packet's start. Equal values = no idle mark (back-to-back or cut).
+  uint64_t last_mark_from_ps = 0;
+  uint64_t last_total_ps = 0;
+
   uint32_t packets_sent = 0;
   uint32_t faults_sent = 0;
   uint8_t levels[GEN_MAX_SLOTS] = {0};   // index = slot number (0 unused, start code comes from config)

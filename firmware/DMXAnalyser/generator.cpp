@@ -106,9 +106,12 @@ bool DmxGenerator::build_next(TxRunBuf &tx) {
 
   if (drop) {
     tx.add_ps(true, len_ps + tail_ps);   // line stays at mark for the missing packet
+    last_mark_from_ps = 0;
   } else {
     packets_sent++;
     tx.add_ps(true, tail_ps);
+    last_mark_from_ps = len_ps;
   }
+  last_total_ps = len_ps + tail_ps;
   return true;
 }

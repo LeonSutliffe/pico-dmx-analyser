@@ -3,6 +3,7 @@
 #include "decoder.h"
 #include "generator.h"
 #include "rdm_responder.h"
+#include "runcodec.h"
 #include <cstdio>
 #include <vector>
 #include <cmath>
@@ -59,6 +60,18 @@ int main() {
     CHECK(near(p.h.break_ns, 176000, 10) && near(p.h.mab_ns, 12000, 10), "brk %u mab %u", p.h.break_ns, p.h.mab_ns);
     CHECK(p.slots[100] == 44, "data");
     if (i) CHECK(near((double)(p.h.t_start_ns - got[i - 1].h.t_start_ns), 25000000, 20), "period");
+  }
+
+  // Mark window reported for the line monitor: from the end of the last slot to the period end
+  {
+    GenConfig w = base(); g.set_config(GenConfig{}); g.set_config(w);
+    TxRunBuf tx; tx.begin(words, 20000, HZ); g.build_next(tx);
+    double pkt_us = 176 + 12 + 513 * 44;
+    CHECK(near(g.last_mark_from_ps / 1e6, pkt_us, 0.01) && near(g.last_total_ps / 1e6, 25000, 0.01),
+          "mark window %.3f..%.3f us", g.last_mark_from_ps / 1e6, g.last_total_ps / 1e6);
+    w.period_ns = 1000000; g.set_config(w);  // shorter than the packet: back to back, no window
+    tx.begin(words, 20000, HZ); g.build_next(tx);
+    CHECK(g.last_mark_from_ps == g.last_total_ps, "back-to-back has no window");
   }
 
   struct Case { uint8_t fault; uint16_t slot; uint32_t param; const char *name; };
@@ -151,6 +164,41 @@ int main() {
   rc.mode = RM_NACK_ALL; r.configure(rc);
   q = mkreq(uid, 0x20, 0x00F0, {}); r.handle(q.data(), q.size(), out);
   CHECK(out.send && out.data[16] == 0x02, "nack all");
+
+  // Record and play back: generator output with faults -> u16 runs (EDGES16 /
+  // PLAY_RUNS format, long runs split by the PC) -> decoded -> TX words -> decoder.
+  {
+    GenConfig c2 = base(); c2.fault = GF_FRAMING; c2.fault_every = 2; c2.fault_slot = 33; c2.period_ns = 30000000;
+    g.set_config(GenConfig{}); g.set_config(c2);
+    std::vector<uint16_t> rec;
+    for (int f = 0; f < 4; f++) {
+      TxRunBuf tx; tx.begin(words, 20000, HZ); g.build_next(tx); tx.finish();
+      for (uint32_t i = 0; i < tx.n; i++) {
+        uint32_t t = TxRunBuf::word_ticks(words[i]); bool h = TxRunBuf::word_level(words[i]);
+        uint16_t e[3];
+        if (f == 1 && t > 100000) {  // the PC splitting a long mark, plus one escape
+          while (t > 30000) { run16_encode(h, 30000, e); rec.push_back(e[0]); t -= 30000; }
+        }
+        int k = run16_encode(h, t, e); rec.insert(rec.end(), e, e + k);
+      }
+    }
+    // device side: decode into TX words and play into the decoder
+    got.clear();
+    size_t i = 0; uint32_t tw[4];
+    while (i < rec.size()) {
+      bool h; uint32_t t; int u = run16_decode(&rec[i], rec.size() - i, h, t); if (!u) break; i += u;
+      tw[0] = (h ? 1u : 0u) | ((t - 3) << 1);
+      d.feed(TxRunBuf::word_level(tw[0]), TxRunBuf::word_ticks(tw[0]));
+    }
+    d.feed(false, 176 * 150); d.feed(true, 12 * 150);
+    std::vector<Packet> keep; for (auto &p : got) if (!(p.h.flags & PF_NO_MAB)) keep.push_back(p); got.swap(keep);
+    CHECK(got.size() == 4, "playback packets %zu", got.size());
+    if (got.size() == 4) {
+      CHECK(got[0].h.flags == 0 && (got[1].h.flags & PF_FRAMING_ERROR) && got[1].h.first_error_slot == 33, "playback keeps the fault");
+      CHECK(near((double)(got[2].h.t_start_ns - got[1].h.t_start_ns), 30000000, 20), "playback keeps timing");
+      CHECK(memcmp(got[2].slots + 1, g.levels + 1, 512) == 0, "data value %u vs %u", got[2].slots[200], g.levels[200]);
+    }
+  }
 
   printf("%s (%d failures)\n", fails ? "FAILED" : "PASSED", fails);
   return fails ? 1 : 0;

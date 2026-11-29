@@ -27,7 +27,7 @@ uptime when capture starts, so it compares directly with `uptime_us * 1000`.
 | proto_version | u8 | = 1 |
 | fw_version | u8[3] | major, minor, patch |
 | tick_hz | u32 | capture tick rate, e.g. 150000000 |
-| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit, bit3 relays, bit4 invert, bit5 generator + fake responder |
+| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit, bit3 relays, bit4 invert, bit5 generator + fake responder, bit6 playback, bit7 EDGES16 |
 | board | char[16] | NUL-padded, "RP2350-Zero revK" |
 
 ### 0x10 PACKET (one per received DMX/RDM packet)
@@ -81,6 +81,22 @@ RDM turnaround = next packet `t_ns` minus (`t_ns` + `length_ns`) of the request.
 
 Runs alternate low/high. The run in progress is only sent once it ends.
 
+### 0x12 EDGES16 (compact raw logic view, SET_STREAM bit3)
+Same data as EDGES at about half the size, for recording at full DMX rate.
+| field | type | notes |
+|---|---|---|
+| t_ns | u64 | start of the first run in this message |
+| dropped | u32 | runs lost before this message (0 = continuous) |
+| count | u16 | number of u16 entries (up to 512) |
+| runs | u16[count] | u16 run format, below |
+
+**u16 run format** (EDGES16 and PLAY_RUNS): bit15 = level (1 = mark), bits 0-14 =
+length in ticks (`tick_hz`), 1..32767. A value with bits 0-14 = 0 is an escape: the
+next two u16 entries (low word, high word) are a 32-bit tick count for that level.
+Runs at the same level in a row just add up, so a sender may also split long
+runs instead of using the escape. EDGES16 uses the escape for runs over 32767
+ticks (218 us); one run is never split across messages.
+
 ### 0x20 LINE (ADC line monitor, ~10 Hz)
 | field | type | notes |
 |---|---|---|
@@ -116,7 +132,7 @@ values are averages of bits, not bit levels.
 |---|---|---|
 | 0x80 | GET_INFO | none, reply HELLO + STATUS |
 | 0x81 | SET_RELAYS | term:u8 (0/1), bias:u8 (0/1) |
-| 0x82 | SET_STREAM | mask:u8 bit0 PACKET, bit1 EDGES, bit2 LINE. Default after boot 0x05 |
+| 0x82 | SET_STREAM | mask:u8 bit0 PACKET, bit1 EDGES, bit2 LINE, bit3 EDGES16. Default after boot 0x05 |
 | 0x83 | SEND_RDM | flags:u8 (unused yet), data:u8[n] whole packet from the start code, checksum included (sent as given, so bad packets are possible). Sent once with break 176 us and MAB 12 us, then the device listens; the reply comes as a normal PACKET. Echoed as PACKET with TX_OWN. Firmware 0.2+ |
 | 0x84 | SET_TIME | reserved |
 | 0x85 | REBOOT_BOOTSEL | magic:u32 = 0xB007B007, reboots to UF2 bootloader for firmware update |
@@ -206,12 +222,46 @@ Supported PIDs when normal: DISC_UNIQUE_BRANCH, DISC_MUTE, DISC_UN_MUTE, DEVICE_
 DEVICE_LABEL, DMX_START_ADDRESS (GET/SET), IDENTIFY_DEVICE, SUPPORTED_PARAMETERS;
 everything else NACK UNKNOWN_PID.
 
+### 0x21 TX_LINE (device -> PC, every 100 ms while the generator or playback runs)
+`<QHhhhhhHhhhB`, 29 bytes. LINE (0x20) keeps streaming too, but while transmitting
+its values average data bits, so use this one.
+
+The ADS1015 can't follow the data (about 3,300 conversions a second), so the
+firmware times its conversions into the generator's idle mark between packets
+(from the end of the last slot to the next break), where the driven level is known:
+A high, B low. Each conversion needs about 0.55 ms of mark, so with a 512-slot
+packet at a 25 ms period (about 2.2 ms of mark) there are about 3 per packet.
+With back-to-back packets there is no mark window and `n_mark` stays 0.
+During playback the firmware finds marks of 0.7 ms or more in the replayed runs and
+uses those the same way.
+
+| field | type | notes |
+|---|---|---|
+| t_us | u64 | uptime at the end of the window |
+| n_mark | u16 | conversions taken inside mark windows (A, B and A-B together) |
+| a_mark_mv | i16 | line A at mark, average |
+| b_mark_mv | i16 | line B at mark, average |
+| d_mark_min, d_mark_avg, d_mark_max | i16 x3 | A minus B at mark |
+| n_any | u16 | A-B conversions outside mark windows (average over data bits) |
+| d_any_min, d_any_max | i16 x2 | |
+| v33_mv | i16 | |
+| flags | u8 | firmware's verdict (the PC can apply its own thresholds to the numbers) |
+
+flags (only judged from values that have samples):
+- bit0 AB_SHORT: abs(d_mark_avg) < 200 mV
+- bit1 A_LOW: a_mark < 800 mV (A shorted to GND, or pulled down)
+- bit2 B_HIGH: b_mark > 2500 mV (B shorted to A or a supply, or pulled up)
+- bit3 CONTENTION: d_mark_min < 0, or d_mark_max - d_mark_min > 600 mV (another driver)
+- bit4 HEAVY_LOAD: 200 <= d_mark_avg < 1500 mV (too many terminations, low-impedance load)
+- bit5 NO_LOAD: d_mark_avg > 2800 mV (no termination at all)
+- bit6 CM_RANGE: (a_mark + b_mark)/2 outside 700..2600 mV (ground offset, driver on another supply)
+
 ### 0x31 GEN_STATUS (device -> PC, 1 Hz while the generator or responder is on, and after each GEN command)
 `<BBIIIIBBB`, 21 bytes:
 | field | type | notes |
 |---|---|---|
 | running | u8 | generator transmitting |
-| refused | u8 | result of the last GEN_CONFIG: 0 ok, 1 line busy, 2 bad config |
+| refused | u8 | result of the last GEN_CONFIG: 0 ok, 1 line busy, 2 bad config, 3 playback is running |
 | packets_sent | u32 | generator packets sent (dropped ones not counted) |
 | faults_sent | u32 | packets with the fault applied (DROP included) |
 | rdm_replies | u32 | sent by the fake responder |
@@ -223,6 +273,36 @@ everything else NACK UNKNOWN_PID.
 The fake responder answers 200 us after the request if delay_us = 0. In mode
 BAD_LENGTH the message length byte is one more than the bytes sent. SUPPORTED_PARAMETERS
 lists DEVICE_LABEL; SOFTWARE_VERSION_LABEL is also answered.
+
+## Playback (record and replay)
+
+The PC records with EDGES or EDGES16 (exact) or builds runs from PACKET timing,
+and sends them as u16 runs. The device plays them with one-clock (6.7 ns) timing,
+so faults in the recording come out again exactly. EN stays high for the whole
+playback, so the analyser can't receive meanwhile; TX_LINE line checks run.
+Playback, the generator and the fake responder don't run at the same time.
+
+| type | name | payload |
+|---|---|---|
+| 0x94 | PLAY_RUNS | seq:u16, runs:u16[n] (u16 run format, up to 600 per message). Appended to a 65,536-run FIFO; runs that don't fit are dropped and counted, so use fifo_free for flow control |
+| 0x95 | PLAY_CTRL | cmd:u8, prefill_ms:u16, flags:u8. cmd 0 stop now and flush, 1 start (begins output once prefill_ms of runs are buffered or the FIFO is 7/8 full; also resumes from pause), 2 pause holding mark, 3 finish (play what is buffered, then stop; send after the last PLAY_RUNS). flags bit7 FORCE (same line-busy rule as the generator) |
+
+### 0x32 PLAY_STATUS (device -> PC, every 50 ms while playing or data is buffered, and after PLAY_CTRL)
+`<BIIIIH`, 19 bytes:
+| field | type | notes |
+|---|---|---|
+| state | u8 | 0 idle, 1 buffering, 2 playing, 3 paused, 4 refused (line busy) |
+| fifo_free_runs | u32 | entries free in the FIFO |
+| fifo_used_runs | u32 | |
+| runs_played | u32 | |
+| underruns | u32 | times the FIFO ran dry while playing: the line is held at mark (a 4 us mark, then it stays there) until more runs arrive |
+| last_seq | u16 | seq of the last PLAY_RUNS received |
+
+The run being played when the FIFO runs dry finishes at its own level first, so
+a recording that runs dry in the middle of a break makes a longer break. Keep
+prefill at 200 ms or more. At 44 Hz with full universes, busy data is up to about
+225,000 runs/s (450 KB/s as u16), typical DMX far less; USB full speed carries about
+1 MB/s.
 
 ## Notes
 - Device never transmits on the line unless SEND_RDM or the generator / fake RDM responder is enabled.
