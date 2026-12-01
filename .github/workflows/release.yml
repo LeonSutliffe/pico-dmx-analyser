@@ -1,0 +1,132 @@
+name: Release latest build
+
+# Run by hand: Actions tab > "Release latest build" > Run workflow.
+# Takes the newest successful "Build Windows app" run on main (the exe plus the firmware packed
+# inside it) and publishes it as a GitHub Release. Nothing is rebuilt, so the release holds exactly
+# the files that build tested.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag, e.g. v0.5.0 (leave blank to use the app's own version)"
+        required: false
+        default: ""
+      notes:
+        description: "Release notes (optional; blank = list of changes since the last release)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark as a pre-release"
+        type: boolean
+        default: false
+      run_id:
+        description: "Advanced: release a specific build run ID instead of the latest"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Find the latest successful build on main
+        id: run
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh api "repos/$REPO/actions/workflows/build-windows.yml/runs?branch=main&status=success&per_page=1" \
+                     --jq '.workflow_runs[0].id // empty')
+          fi
+          if [ -z "$RUN_ID" ]; then
+            echo "::error::No successful 'Build Windows app' run on main found. Run that workflow first."; exit 1
+          fi
+          SHA=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .head_sha)
+          URL=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .html_url)
+          echo "Using build run $RUN_ID ($URL) at commit $SHA"
+          echo "id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Check out that commit (for version numbers)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.run.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Download the build's files
+        env:
+          RUN_ID: ${{ steps.run.outputs.id }}
+        run: |
+          mkdir -p dl/exe dl/fw
+          if ! gh run download "$RUN_ID" -R "$REPO" -n DMXAnalyser-windows -D dl/exe; then
+            echo "::error::Could not download the exe from run $RUN_ID. Build artifacts expire after 90 days; re-run 'Build Windows app' and try again."; exit 1
+          fi
+          if ! gh run download "$RUN_ID" -R "$REPO" -n bundled-firmware -D dl/fw; then
+            echo "::error::Run $RUN_ID has no firmware (its firmware job failed), so its exe can't update firmware. Fix the firmware build first."; exit 1
+          fi
+          mkdir out
+          cp dl/exe/DMXAnalyser.exe out/
+          cp dl/fw/DMXAnalyser.uf2 out/
+          ls -la out
+
+      - name: Work out the version and notes
+        id: ver
+        env:
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+          SHA: ${{ steps.run.outputs.sha }}
+          RUN_URL: ${{ steps.run.outputs.url }}
+        run: |
+          APP=$(grep -o '__version__ = "[^"]*"' pc/dmxanalyser/__init__.py | cut -d'"' -f2)
+          FW=$(tr -d '[:space:]' < dl/fw/firmware-version.txt)
+          TAG="${VERSION:-v$APP}"
+          case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
+          if ! echo "$TAG" | grep -Eq '^v[0-9A-Za-z._-]+$'; then
+            echo "::error::'$TAG' is not a valid version tag (use something like v0.5.0)."; exit 1
+          fi
+          if gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists. Pick a new version number."; exit 1
+          fi
+          PREV=$(git describe --tags --abbrev=0 "$SHA" 2>/dev/null || true)
+          {
+            if [ -n "$NOTES" ]; then printf '%s\n\n' "$NOTES"; fi
+            echo "**PC app** $APP · **Firmware** $FW"
+            echo
+            echo "- \`DMXAnalyser.exe\`: portable Windows app. The firmware is packed inside, so *Update firmware…* in the app installs it."
+            echo "- \`DMXAnalyser.uf2\`: the same firmware on its own, for flashing by hand (hold BOOT, plug in, copy to the RP2350 drive)."
+            echo
+            if [ -z "$NOTES" ]; then
+              if [ -n "$PREV" ]; then echo "### Changes since $PREV"; RANGE="$PREV..$SHA"; else echo "### Changes"; RANGE="$SHA"; fi
+              git log --no-merges --pretty='- %s' "$RANGE" | head -50
+              echo
+            fi
+            echo "Built by [this run]($RUN_URL) from commit ${SHA:0:7}."
+          } > notes.md
+          cat notes.md
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=DMX Analyser $TAG (firmware $FW)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          TITLE: ${{ steps.ver.outputs.title }}
+          SHA: ${{ steps.run.outputs.sha }}
+          PRE: ${{ inputs.prerelease }}
+        run: |
+          FLAGS=""
+          if [ "$PRE" = "true" ]; then FLAGS="--prerelease"; else FLAGS="--latest"; fi
+          gh release create "$TAG" out/DMXAnalyser.exe out/DMXAnalyser.uf2 \
+            -R "$REPO" --target "$SHA" --title "$TITLE" --notes-file notes.md $FLAGS
+          echo "### Released [$TAG](https://github.com/$REPO/releases/tag/$TAG)" >> "$GITHUB_STEP_SUMMARY"
