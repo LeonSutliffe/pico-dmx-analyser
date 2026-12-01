@@ -8,8 +8,8 @@
 
 // RS-485 module. If no data ever decodes, TXD/RXD on the module may be named
 // from the other side: swap these two numbers instead of rewiring.
-#define PIN_DMX_TX   0   // module TXD (DI)
-#define PIN_DMX_RX   1   // module RXD (RO), captured by PIO
+#define PIN_DMX_TX   1   // module TXD (DI)
+#define PIN_DMX_RX   0   // module RXD (RO), captured by PIO
 #define PIN_DMX_EN   3   // module EN: high = transmit, low = receive (10k pull-down)
 
 // ADS1015 on I2C0
