@@ -125,6 +125,7 @@ bool capture_begin() {
   gpio_init(PIN_DMX_RX);
   gpio_set_dir(PIN_DMX_RX, false);
   gpio_pull_up(PIN_DMX_RX);     // idle as mark if the module is missing
+  gpio_set_inover(PIN_DMX_RX, BOARD_AB_SWAPPED ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
 
   build_program();
   PIO pios[2] = {pio0, pio1};
@@ -179,7 +180,7 @@ void capture_poll() {
   // Requests from core 0
   if (g_shared.req_invert != g_shared.invert) {
     bool inv = g_shared.req_invert;
-    gpio_set_inover(PIN_DMX_RX, inv ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
+    gpio_set_inover(PIN_DMX_RX, (inv != (BOARD_AB_SWAPPED != 0)) ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
     g_shared.invert = inv;
     g_shared.req_reset_stats = true;  // old counters describe the other polarity
   }

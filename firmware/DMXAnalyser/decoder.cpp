@@ -23,6 +23,8 @@ bool DmxDecoder::set_format(const DecoderFormat &f) {
   in_slot_ = false;
   mark_kind_ = MARK_NONE;
   mark_valid_ = false;
+  synced_ = false;
+  discard_ = false;
   return true;
 }
 
@@ -42,6 +44,11 @@ void DmxDecoder::apply_format() {
   // A low longer than start + data + parity + a missing stop bit is a break
   break_min_ = (uint64_t)ps_ticks((uint64_t)(fmt_.data_bits + par + 3) * fmt_.bit_ps);
   glitch_ = bit_ / 4;
+  // A transmitter whose bit time is a little short (within the +-2 % the
+  // standard allows) starts the next slot slightly before our nominal end of
+  // the 2nd stop bit. Only flag a start bit that comes more than 2.5 % of a
+  // slot early (a missing 2nd stop bit is a whole bit, ~9 %).
+  stop2_tol_ = byte_len_ / 40;
   split_ = (uint64_t)fmt_.split_us * hz_ / 1000000;
   dmx_ = fmt_.bit_ps == 4000000 && fmt_.data_bits == 8 && !fmt_.parity;
 }
@@ -53,6 +60,11 @@ void DmxDecoder::reset() {
   in_slot_ = false;
   mark_kind_ = MARK_NONE;
   mark_valid_ = false;
+  // We may be joining in the middle of a packet. In DMX mode, slots before
+  // the first break are the tail of a packet we missed the start of: drop
+  // them instead of reporting a packet with no break or MAB.
+  synced_ = false;
+  discard_ = false;
 }
 
 uint64_t DmxDecoder::ticks_to_ns(uint64_t t) const {
@@ -111,6 +123,7 @@ void DmxDecoder::on_break(uint64_t t0, uint64_t len) {
   }
 
   stats.breaks++;
+  synced_ = true;
   open_packet(t0, true);
   pkt_.h.break_ns = ns32(len);
   if (mark_valid_ && mark_kind_ == MARK_SLOT && t0 >= mark_start_)
@@ -136,6 +149,7 @@ void DmxDecoder::open_packet(uint64_t t0, bool with_break) {
   pkt_.h.first_error_slot = DMX_NONE16;
   if (!with_break) pkt_.h.flags |= PF_NO_BREAK;
   pkt_open_ = true;
+  discard_ = !with_break && !synced_ && dmx_ && !split_;
   have_gap_ = false;
   bit_sum_ = 0;
   bit_count_ = 0;
@@ -158,8 +172,8 @@ void DmxDecoder::start_slot(uint64_t t0) {
     }
   } else {  // MARK_SLOT: time between the previous slot's 2nd stop bit and this start bit
     uint64_t gap = 0;
-    if (t0 < mark_start_) pkt_.h.flags |= PF_STOP2_SHORT;
-    else gap = t0 - mark_start_;
+    if (t0 + stop2_tol_ < mark_start_) pkt_.h.flags |= PF_STOP2_SHORT;
+    else if (t0 > mark_start_) gap = t0 - mark_start_;
     if (split_ && gap > split_) {
       // Long pause between slots: treat what follows as a separate packet
       // (replies and other protocols that don't use a break).
@@ -266,6 +280,7 @@ void DmxDecoder::flush(bool line_high) {
 void DmxDecoder::close_packet(uint16_t end_flag) {
   if (!pkt_open_) return;
   pkt_open_ = false;
+  if (discard_) { discard_ = false; synced_ = true; return; }   // only ever drop one
   PacketHeader &h = pkt_.h;
   h.flags |= end_flag;
   h.stored_slots = h.slot_count < DMX_MAX_SLOTS ? h.slot_count : DMX_MAX_SLOTS;

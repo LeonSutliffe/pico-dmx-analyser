@@ -47,6 +47,13 @@ static uint64_t p_mark_win_ticks;  // playback: a mark this long is a line-monit
 
 static void en(bool transmit) { gpio_put(PIN_DMX_EN, transmit ? 1 : 0); }
 
+// Output polarity: the board's own A/B swap, flipped again for a deliberate
+// "A/B reversed" transmission.
+static void tx_polarity(bool reversed) {
+  bool inv = reversed != (BOARD_AB_SWAPPED != 0);
+  gpio_set_outover(PIN_DMX_TX, inv ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
+}
+
 // True once everything queued has left the pin: DMA idle, FIFO empty and the
 // state machine stalled on the autopull of `out pins` (PC at offset, and the
 // TXSTALL debug flag sets again after being cleared). EXECCTRL.EXEC_STALLED
@@ -163,7 +170,7 @@ static void send_spec(const TxPacketSpec &p, bool invert, uint64_t start_at_us) 
 
   while (time_us_64() + 4 < start_at_us) tight_loop_contents();
   pio_sm_set_enabled(pio, sm, false);
-  if (invert) gpio_set_outover(PIN_DMX_TX, GPIO_OVERRIDE_INVERT);
+  if (invert) tx_polarity(true);
   en(true);
   dma_play(txbuf[0], tx.n);
   uint64_t t0 = time_us_64();
@@ -171,7 +178,7 @@ static void send_spec(const TxPacketSpec &p, bool invert, uint64_t start_at_us) 
   uint64_t timeout = t0 + len_ps / 1000000 + 2000;
   while (!tx_done() && time_us_64() < timeout) tight_loop_contents();
   en(false);
-  if (invert) gpio_set_outover(PIN_DMX_TX, GPIO_OVERRIDE_NORMAL);
+  if (invert) tx_polarity(false);
   echo(p.slots, p.n, p.no_break, p.break_ns, p.mab_ns, t0 + 4, len_ps);
 }
 
@@ -225,6 +232,7 @@ bool txe_begin() {
   pio_sm_set_pins_with_mask(pio, sm, 1u << PIN_DMX_TX, 1u << PIN_DMX_TX);     // idle at mark
   pio_sm_set_pindirs_with_mask(pio, sm, 1u << PIN_DMX_TX, 1u << PIN_DMX_TX);
   pio_gpio_init(pio, PIN_DMX_TX);
+  tx_polarity(false);
   pio_sm_init(pio, sm, offset, &c);
 
   dma_ch = dma_claim_unused_channel(false);

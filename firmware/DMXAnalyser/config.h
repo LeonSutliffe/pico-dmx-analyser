@@ -12,6 +12,14 @@
 // (GP0 to module TXD, GP1 to module RXD) that gives:
 #define PIN_DMX_TX   1   // GP1 -> module RXD pin (DI)
 #define PIN_DMX_RX   0   // GP0 <- module TXD pin (RO), captured by PIO
+// The module's A/B terminals are the other way round from the XLR on this
+// board (bench, 2026-12-01: the line measures the right way up at the XLR,
+// but the module's RO came out inverted until "Invert A/B" was ticked).
+// 1 = flip both receive and transmit in firmware so the app's Invert A/B box
+// is only needed for a genuinely reversed cable. If you swap the two wires
+// at the module's A/B terminals instead, set this to 0.
+#define BOARD_AB_SWAPPED 1
+
 #define PIN_DMX_EN   3   // module EN: high = transmit, low = receive (10k pull-down)
 
 // ADS1015 on I2C0
