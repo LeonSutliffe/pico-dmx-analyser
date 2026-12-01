@@ -149,6 +149,55 @@ int main() {
     CHECK(near(got[0].h.bit_ps, 3920000, 3000), "bit %u", got[0].h.bit_ps);
   }
 
+  // 5) Real-world timing: bit time 3.999 us, no inter-slot gap. The next start
+  //    bit lands ~11 ns before the nominal end of the 2nd stop bit; that is
+  //    not a cut-short stop bit.
+  got.clear();
+  w.bit_us = 3.999;
+  w.brk(184, 49);
+  for (int i = 0; i < 513; i++) w.byte(i ? (uint8_t)i : 0, 0);
+  w.add(true, 40);
+  w.bit_us = 4.0;
+  w.brk(184, 49);
+  w.feed(d);
+  // got[0] is the empty packet left open by test 4's last break.
+  CHECK(got.size() == 2 && got[1].h.slot_count == 513, "got %zu", got.size());
+  if (got.size() == 2) {
+    CHECK(!(got[1].h.flags & PF_STOP2_SHORT), "false stop2 at 3.999 us, flags %04x", got[1].h.flags);
+    CHECK(got[1].h.framing_errors == 0, "fe %u", got[1].h.framing_errors);
+    CHECK(got[1].h.gap_min_ns == 0 && got[1].h.gap_max_ns < 100, "gaps %u %u", got[1].h.gap_min_ns, got[1].h.gap_max_ns);
+  }
+  got.clear();
+
+  // 6) Joining mid-packet (connect / Clear): the tail before the first break
+  //    is dropped, the next full packet comes through; later no-break data is kept.
+  {
+    DmxDecoder d2;
+    d2.begin(HZ, sink, nullptr);
+    Wave v;
+    v.add(true, 20);
+    for (int i = 0; i < 10; i++) v.byte(0, 0);     // tail of a packet, no break seen yet
+    v.add(true, 60);
+    v.brk(184, 49);
+    for (int i = 0; i < 20; i++) v.byte(0, 0);
+    v.add(true, 60);
+    v.brk(184, 49);
+    v.feed(d2);
+    CHECK(got.size() == 1, "join: got %zu", got.size());
+    if (got.size()) CHECK(!(got[0].h.flags & PF_NO_BREAK) && got[0].h.slot_count == 20, "join: flags %04x n %u", got[0].h.flags, got[0].h.slot_count);
+    got.clear();
+    // A source that never sends breaks still shows up after the first packet.
+    DmxDecoder d3;
+    d3.begin(HZ, sink, nullptr);
+    Wave u;
+    u.add(true, 20);
+    for (int k = 0; k < 3; k++) { for (int i = 0; i < 5; i++) u.byte(0, 0); u.add(true, 200); u.add(false, 60); u.add(true, 20); }
+    u.feed(d3);
+    d3.flush(true);
+    CHECK(got.size() >= 2, "no-break source: got %zu", got.size());
+    got.clear();
+  }
+
   printf("%s (%d failures), decoder stats: runs %u packets %u breaks %u fe %u glitches %u rdm %u\n",
          fails ? "FAILED" : "PASSED", fails, d.stats.runs, d.stats.packets, d.stats.breaks,
          d.stats.framing_errors, d.stats.glitches, d.stats.rdm_packets);

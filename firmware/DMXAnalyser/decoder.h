@@ -137,6 +137,7 @@ private:
   uint64_t break_spec_ = 0;       // 88 us
   uint64_t mab_spec_ = 0;         // 8 us
   uint64_t glitch_ = 0;           // 1 us
+  uint64_t stop2_tol_ = 0;        // how early a start bit may come before it counts as cutting stop 2
 
   uint64_t now_ = 0;
   uint32_t seq_ = 0;
@@ -153,6 +154,9 @@ private:
   MarkKind mark_kind_ = MARK_NONE;
   bool mark_valid_ = false;
   uint64_t mark_start_ = 0;
+
+  bool synced_ = false;           // a break has been seen since reset / format change
+  bool discard_ = false;          // packet in progress is the tail of one we joined midway
 
   bool in_slot_ = false;
   uint64_t slot_start_ = 0;

@@ -6,10 +6,20 @@
 #define PROTO_VERSION    1
 #define ANALYSER_BOARD_NAME "RP2350-Zero revK"   // (the core defines its own BOARD_NAME)
 
-// RS-485 module. If no data ever decodes, TXD/RXD on the module may be named
-// from the other side: swap these two numbers instead of rewiring.
-#define PIN_DMX_TX   1   // module TXD (DI)
-#define PIN_DMX_RX   0   // module RXD (RO), captured by PIO
+// RS-485 module "RS485 V2.05". Its TXD/RXD pins are named from the module's
+// side (confirmed on the bench 2026-12-01): module TXD is the receiver output
+// (RO) and module RXD is the driver input (DI). With the rev K wiring
+// (GP0 to module TXD, GP1 to module RXD) that gives:
+#define PIN_DMX_TX   1   // GP1 -> module RXD pin (DI)
+#define PIN_DMX_RX   0   // GP0 <- module TXD pin (RO), captured by PIO
+// The module's A/B terminals are the other way round from the XLR on this
+// board (bench, 2026-12-01: the line measures the right way up at the XLR,
+// but the module's RO came out inverted until "Invert A/B" was ticked).
+// 1 = flip both receive and transmit in firmware so the app's Invert A/B box
+// is only needed for a genuinely reversed cable. If you swap the two wires
+// at the module's A/B terminals instead, set this to 0.
+#define BOARD_AB_SWAPPED 1
+
 #define PIN_DMX_EN   3   // module EN: high = transmit, low = receive (10k pull-down)
 
 // ADS1015 on I2C0
