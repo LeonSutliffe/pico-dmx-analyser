@@ -36,6 +36,7 @@ from .widgets import ChannelGrid
 SEV_COLOR = {A.ERROR: QColor(220, 60, 60), A.WARNING: QColor(230, 160, 30),
              A.INFO: QColor(90, 150, 230)}
 OK_COLOR = QColor(60, 170, 90)
+LINK_TIMEOUT_S = 4.0   # no frame for this long = connection lost (STATUS comes every 1 s)
 
 
 def fmt_num(v, digits=1, unit=""):
@@ -104,7 +105,10 @@ class MainWindow(QMainWindow):
         self.an = A.Analyzer()
         self.source = None
         self.recorder: LongLogger | None = None
-        self.reconnect_port = None
+        self.reconnect_port = None      # port we lost and should get back
+        self.auto_connect = True        # connect by itself when an analyser appears
+        self.connected_shown = False    # "Connected" only once frames really arrive
+        self.last_port_check = 0.0
         self.last_reconnect_try = 0.0
         self.last_log_periodic = 0.0
         self.paused = False
@@ -124,7 +128,7 @@ class MainWindow(QMainWindow):
         self.port_timer.timeout.connect(self._auto_ports)
         self.port_timer.start(2000)
         self._refresh_ports()
-        self.log("Ready. Plug in the analyser and press Connect, or press Demo to try the app.")
+        self.log("Ready. Plug in the analyser (it connects by itself), or press Demo to try the app.")
 
     # ------------------------------------------------------------ toolbar
     def _build_toolbar(self):
@@ -490,14 +494,48 @@ class MainWindow(QMainWindow):
         self._ports_seen = [p[0] for p in ports]
 
     def _auto_ports(self):
-        if self.source is None:
-            now = [p[0] for p in list_ports()]
-            if now != getattr(self, "_ports_seen", None):
-                self._refresh_ports()
+        """Every 2 s: keep the port list current and (re)connect to an analyser
+        that has been plugged in, unless the user pressed Disconnect."""
+        if self.source is not None:
+            return
+        ports = list_ports()
+        if [p[0] for p in ports] != getattr(self, "_ports_seen", None):
+            self._refresh_ports()
+        if not self.auto_connect or self._fw_busy():
+            return
+        picos = [d for d, _desc, pico in ports if pico]
+        if self.reconnect_port in picos:
+            port = self.reconnect_port
+        elif len(picos) == 1:
+            port = picos[0]           # Windows may give it a new COM number
+        else:
+            return
+        now = time.time()
+        if now - self.last_reconnect_try < 2.5:
+            return
+        self.last_reconnect_try = now
+        try:
+            src = SerialSource(port)
+        except Exception:  # noqa: BLE001 - still enumerating, or in use; try again later
+            return
+        again = self.reconnect_port is not None
+        self.log(f"{'Reconnecting' if again else 'Found the analyser'} on {port}")
+        self.reconnect_port = None
+        i = self.port_box.findData(port)
+        if i >= 0:
+            self.port_box.setCurrentIndex(i)
+        self._start_source(src, keep=again)
+
+    def _fw_busy(self) -> bool:
+        # The firmware update dialog reconnects by itself
+        return bool(getattr(self, "fw_dialog_open", False))
 
     def toggle_connect(self):
         if self.source is not None:
             self.disconnect_source()
+            return
+        if self.reconnect_port and self.port_box.currentData() is None:
+            self.log("Waiting for the analyser to come back…")
             return
         port = self.port_box.currentData()
         if not port:
@@ -525,7 +563,13 @@ class MainWindow(QMainWindow):
             self.clear()
         self.source = src
         src.recorder = self.recorder
+        self.connected_shown = False
+        self.last_port_check = time.time()
+        if isinstance(src, SerialSource):
+            self.auto_connect = True
+            self.reconnect_port = None
         src.start()
+        self.an.resume()
         self.btn_connect.setText("Disconnect")
         self.btn_demo.setEnabled(False)
         self.port_box.setEnabled(False)
@@ -538,8 +582,7 @@ class MainWindow(QMainWindow):
         self.play_tab.set_connected(True)
         self.console_tab.set_connected(True)
         self.line_panel.set_demo(getattr(src, "sim", None))
-        self.st_conn.setText(f"Connected: {src.name}")
-        self.log(f"Connected to {src.name}")
+        self.st_conn.setText(f"Connecting to {src.name}… waiting for the analyser to answer")
         self._send(P.cmd_set_stream(P.STREAM_PACKET | P.STREAM_LINE))
         self._send(P.cmd_get_info())
 
@@ -551,6 +594,10 @@ class MainWindow(QMainWindow):
                 src.stop()
             except Exception:  # noqa: BLE001
                 pass
+        self.connected_shown = False
+        if reason is None:
+            self.auto_connect = False     # the user pressed Disconnect: stay off
+            self.reconnect_port = None
         self.gen_tab.set_connected(False)
         self.play_tab.set_connected(False)
         self.console_tab.set_connected(False)
@@ -560,9 +607,10 @@ class MainWindow(QMainWindow):
         for c in (self.chk_term, self.chk_bias, self.chk_invert, self.chk_edges):
             c.setEnabled(False)
         self.st_conn.setText("Not connected" + (f" ({reason})" if reason else ""))
-        if reason and self.recorder and isinstance(src, SerialSource):
-            self.reconnect_port = src.port       # keep long-term logs going after a USB drop
-            self.st_conn.setText(f"Lost {src.port}, reconnecting…")
+        if reason and isinstance(src, SerialSource):
+            self.reconnect_port = src.port       # get it back (and keep logs going) when it returns
+            self.st_conn.setText(f"Lost the analyser on {src.port} ({reason}). "
+                                 f"Reconnecting when it comes back…")
         self.log("Disconnected" + (f": {reason}" if reason else ""))
         self._refresh_ports()
 
@@ -586,6 +634,8 @@ class MainWindow(QMainWindow):
     def _set_pause(self, on):
         self.paused = on
         self.act_pause.setText("Resume" if on else "Pause")
+        if not on:
+            self.an.resume()   # paused time is not a refresh gap
 
     def clear(self):
         self.an.clear()
@@ -627,7 +677,6 @@ class MainWindow(QMainWindow):
                          f"{self.recorder.total_bytes / 1e6:.1f} MB in {self.recorder.part} file(s)")
                 self.recorder.close()
             self.recorder = None
-            self.reconnect_port = None
             self.act_rec.setText("Record / log…")
             self.st_rec.setText("")
 
@@ -734,6 +783,39 @@ class MainWindow(QMainWindow):
             self.an.tick(time.time())
         if not src.alive and src.error:
             self.disconnect_source(src.error)
+            return
+        self._watch_link(src)
+
+    def _watch_link(self, src):
+        """Show Connected only while frames arrive; treat silence or a vanished
+        port as a lost connection (the device sends STATUS every second)."""
+        now = time.time()
+        if src.last_rx is not None and not self.connected_shown:
+            self.connected_shown = True
+            self.st_conn.setText(f"Connected: {src.name}")
+            self.log(f"Connected to {src.name}")
+        if not isinstance(src, SerialSource):
+            return
+        if not src.alive:
+            self.disconnect_source(src.error or "port closed")
+            return
+        if src.last_rx is None:
+            if now - src.started > 2.0 and not getattr(src, "nudged", False):
+                src.nudged = True
+                try:
+                    src.write(P.cmd_get_info())
+                except Exception:  # noqa: BLE001
+                    pass
+            if now - src.started > LINK_TIMEOUT_S:
+                self.disconnect_source("the analyser is not answering")
+            return
+        if now - src.last_rx > LINK_TIMEOUT_S:
+            self.disconnect_source(f"no data for {LINK_TIMEOUT_S:.0f} s")
+            return
+        if now - self.last_port_check > 2.0:
+            self.last_port_check = now
+            if src.port not in [p[0] for p in list_ports()]:
+                self.disconnect_source("unplugged")
 
     def _check_fw(self, h: P.Hello):
         b = FW.bundled()
@@ -750,7 +832,11 @@ class MainWindow(QMainWindow):
         if self.recorder:
             QMessageBox.information(self, "Recording", "Stop recording before updating firmware.")
             return
-        FirmwareDialog(self).exec()
+        self.fw_dialog_open = True
+        try:
+            FirmwareDialog(self).exec()
+        finally:
+            self.fw_dialog_open = False
 
     def _sync_checks(self, st: P.Status):
         for chk, val in ((self.chk_term, st.term_on), (self.chk_bias, st.bias_on),
@@ -796,17 +882,6 @@ class MainWindow(QMainWindow):
                 self.act_rec.setChecked(False)
                 return
             self.st_rec.setText(rec.summary())
-        if self.reconnect_port and self.source is None:
-            now = time.time()
-            if now - self.last_reconnect_try > 3:
-                self.last_reconnect_try = now
-                try:
-                    src = SerialSource(self.reconnect_port)
-                except Exception:  # noqa: BLE001
-                    return
-                self.log(f"Reconnected to {self.reconnect_port}")
-                self.reconnect_port = None
-                self._start_source(src, keep=True)
 
     def _r_overview(self):
         an = self.an

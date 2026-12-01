@@ -268,6 +268,19 @@ class Analyzer:
         self.t0_us: float | None = None
         self.last_seq: int | None = None
 
+    def resume(self):
+        """Forget continuity after a pause or reconnect, so the time we weren't
+        looking at the data isn't reported as a refresh gap, dropout or lost packets."""
+        self.last_dmx_t = None
+        self.last_any_end_us = None
+        self.last_rx_pc = None
+        self.rate_window.clear()
+        self.pending = None
+        self.prev_frames.clear()
+        self.slot_hist.clear()
+        self.last_seq = None
+        self.lost_reported = False
+
     def _t(self, t_us: int) -> float:
         """Device time in seconds since first message."""
         if self.t0_us is None:

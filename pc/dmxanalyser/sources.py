@@ -91,9 +91,12 @@ class Source:
         self.error: str | None = None
         self.alive = False
         self.bad_frames = 0
+        self.started = time.time()
+        self.last_rx: float | None = None   # PC time of the last good frame
 
     def start(self):
         self.alive = True
+        self.started = time.time()
         self.thread = threading.Thread(target=self._run_wrapper, daemon=True)
         self.thread.start()
 
@@ -117,6 +120,7 @@ class Source:
     def _handle_bytes(self, data: bytes):
         now = time.time()
         for typ, payload in self.decoder.feed(data):
+            self.last_rx = now
             rec = self.recorder
             if rec:
                 rec.write(now, typ, payload)
@@ -150,12 +154,26 @@ class SerialSource(Source):
             self.ser.write(data)
 
     def _run(self):
-        self.write(P.cmd_get_info())
-        while not self._stop.is_set():
-            data = self.ser.read(max(1, self.ser.in_waiting or 1))
-            if data:
-                self._handle_bytes(data)
-        self.ser.close()
+        try:
+            self.write(P.cmd_get_info())
+            while not self._stop.is_set():
+                data = self.ser.read(max(1, self.ser.in_waiting or 1))
+                if data:
+                    self._handle_bytes(data)
+        finally:
+            # Always release the handle, also when the device was unplugged
+            # mid-read: Windows won't reopen a COM port that is still held.
+            try:
+                self.ser.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def stop(self):
+        super().stop()
+        try:
+            self.ser.close()   # in case the reader thread is stuck
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class SimSource(Source):
