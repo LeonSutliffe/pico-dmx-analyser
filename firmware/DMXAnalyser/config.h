@@ -6,10 +6,12 @@
 #define PROTO_VERSION    1
 #define ANALYSER_BOARD_NAME "RP2350-Zero revK"   // (the core defines its own BOARD_NAME)
 
-// RS-485 module. If no data ever decodes, TXD/RXD on the module may be named
-// from the other side: swap these two numbers instead of rewiring.
-#define PIN_DMX_TX   1   // module TXD (DI)
-#define PIN_DMX_RX   0   // module RXD (RO), captured by PIO
+// RS-485 module "RS485 V2.05". Its TXD/RXD pins are named from the module's
+// side (confirmed on the bench 2026-12-01): module TXD is the receiver output
+// (RO) and module RXD is the driver input (DI). With the rev K wiring
+// (GP0 to module TXD, GP1 to module RXD) that gives:
+#define PIN_DMX_TX   1   // GP1 -> module RXD pin (DI)
+#define PIN_DMX_RX   0   // GP0 <- module TXD pin (RO), captured by PIO
 #define PIN_DMX_EN   3   // module EN: high = transmit, low = receive (10k pull-down)
 
 // ADS1015 on I2C0
