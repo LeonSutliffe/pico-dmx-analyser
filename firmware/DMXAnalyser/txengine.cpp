@@ -47,11 +47,42 @@ static uint64_t p_mark_win_ticks;  // playback: a mark this long is a line-monit
 
 static void en(bool transmit) { gpio_put(PIN_DMX_EN, transmit ? 1 : 0); }
 
+// True once everything queued has left the pin: DMA idle, FIFO empty and the
+// state machine stalled on the autopull of `out pins` (PC at offset, and the
+// TXSTALL debug flag sets again after being cleared). EXECCTRL.EXEC_STALLED
+// can't be used for this: it only covers instructions forced through SMx_INSTR,
+// so it never reads as stalled here (that bug left EN high after a stop).
 static bool tx_done() {
   if (dma_channel_is_busy(dma_ch)) return false;
   if (!pio_sm_is_tx_fifo_empty(pio, sm)) return false;
-  bool stalled = pio->sm[sm].execctrl & PIO_SM0_EXECCTRL_EXEC_STALLED_BITS;
-  return stalled && pio_sm_get_pc(pio, sm) == offset;
+  if (pio_sm_get_pc(pio, sm) != offset) return false;
+  const uint32_t stall = 1u << (PIO_FDEBUG_TXSTALL_LSB + sm);
+  pio->fdebug = stall;                       // write 1 to clear
+  busy_wait_us_32(2);                        // hundreds of SM clocks
+  return (pio->fdebug & stall) && pio_sm_get_pc(pio, sm) == offset &&
+         pio_sm_is_tx_fifo_empty(pio, sm);
+}
+
+// Longest time we wait for the last runs to drain after the DMA has finished
+// before forcing the line back to receive anyway.
+static const uint32_t DRAIN_TIMEOUT_MS = 1500;
+static uint32_t drain_since_ms = 0;
+static bool draining = false;
+
+static bool drained() {
+  if (tx_done()) { draining = false; return true; }
+  if (dma_channel_is_busy(dma_ch)) { draining = false; return false; }
+  if (!draining) { draining = true; drain_since_ms = millis(); return false; }
+  if (millis() - drain_since_ms < DRAIN_TIMEOUT_MS) return false;
+  // Something is wrong: reset the state machine to mark and give up.
+  draining = false;
+  pio_sm_set_enabled(pio, sm, false);
+  pio_sm_clear_fifos(pio, sm);
+  pio_sm_restart(pio, sm);
+  pio_sm_exec(pio, sm, pio_encode_jmp(offset));
+  pio_sm_set_pins_with_mask(pio, sm, 1u << PIN_DMX_TX, 1u << PIN_DMX_TX);
+  pio_sm_set_enabled(pio, sm, true);
+  return true;
 }
 
 static void dma_play(const uint32_t *words, uint32_t n) {
@@ -356,7 +387,7 @@ static void play_poll() {
     switch (cmd) {
       case 0:   // stop and flush
         if (state == ST_PLAY) play_stop(PS_IDLE);
-        else { g_play.rd = g_play.wr; g_play.out_ticks_lo = g_play.in_ticks_lo; pstate = PS_IDLE; }
+        else { g_play.rd = g_play.wr; g_play.out_ticks_lo = g_play.in_ticks_lo; pstate = PS_IDLE; if (state == ST_IDLE) en(false); }
         break;
       case 1:   // start (or resume from pause)
         if (state == ST_PLAY && pstate == PS_PAUSED) {
@@ -425,7 +456,7 @@ static void play_poll() {
     if (p_next_ready) return;
   }
   if (p_finishing) {
-    if (tx_done()) play_stop(PS_IDLE);
+    if (drained()) play_stop(PS_IDLE);
     return;
   }
   if (!p_underrun && pio_sm_is_tx_fifo_empty(pio, sm)) {
@@ -490,6 +521,7 @@ void txe_poll() {
       if (run && state == ST_IDLE) start_generator();
       else if (!run && state == ST_GEN) state = ST_GEN_STOPPING;
     }
+    if (!run && state == ST_IDLE) en(false);   // a stop always leaves us listening
     publish();
     g_tx.cfg_pending = false;
   }
@@ -547,7 +579,7 @@ void txe_poll() {
       }
     }
   }
-  if (state == ST_GEN_STOPPING && tx_done()) {
+  if (state == ST_GEN_STOPPING && drained()) {
     state = ST_IDLE;
     next_ready = false;
     for (int i = 0; i < TX_WIN_N; i++) set_window(i, 0, 0);
@@ -555,4 +587,6 @@ void txe_poll() {
     else en(false);
     publish();
   }
+  // Nothing is transmitting, so the driver must be off.
+  if (state == ST_IDLE && gpio_get_out_level(PIN_DMX_EN)) en(false);
 }
