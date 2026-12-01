@@ -63,6 +63,32 @@ def test_clean_signal_has_no_errors():
     assert len(an.devices) == len(DEVICES)
 
 
+def test_pause_resume_is_not_a_refresh_gap():
+    """Pausing drops messages in the app; on resume the gap must not be reported."""
+    def run(resume):
+        sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+        t = 0.0
+        while t < 8.0:
+            sim.advance(0.05)
+            t += 0.05
+            paused = 3.0 <= t < 6.0
+            if resume and abs(t - 6.0) < 0.025:
+                an.resume()
+            for typ, pl in dec.feed(sim.read()):
+                msg = P.decode_message(typ, pl)
+                if paused and not isinstance(msg, (P.Status, P.Hello, P.Log)):
+                    continue
+                an.feed(msg, t)
+            if not paused:
+                an.tick(t)
+        return an
+    keys = ("refresh_slow", "dropout", "lost")
+    assert any(k in run(False).issues for k in keys)   # without resume() the gap shows up
+    an = run(True)
+    bad = [(i.key, i.detail) for i in an.issues.values() if i.key in keys or i.severity == "error"]
+    assert not bad, bad
+
+
 def test_faults_detected():
     an = run_sim(30, faults=True)
     keys = set(an.issues)

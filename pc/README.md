@@ -14,7 +14,11 @@ offers the firmware that matches the app. Tag a commit `v0.1.0` (etc.) to get th
 `DMXAnalyser.uf2` attached to a GitHub Release.
 
 ## Using it
-- Plug in the analyser, pick its COM port (marked "DMX analyser (Pico)") and press **Connect**.
+- Plug in the analyser and the app connects to it by itself (also when it was started
+  first, or the USB cable is pulled and put back). The status bar only says **Connected**
+  while data is really arriving. **Disconnect** stops auto-connecting until you press
+  **Connect** again. With more than one analyser plugged in, pick the COM port and press Connect.
+- **Pause** freezes the display; the paused time is not counted as a refresh gap.
 - **Demo** runs a simulated analyser with example faults, useful without hardware.
 - Toolbar switches: 120 Ω termination, RDM bias, invert A/B, raw edge capture.
 - **Record / log…** streams everything to a folder of `.dmxlog` files: from a short capture to
