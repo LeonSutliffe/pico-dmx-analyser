@@ -27,7 +27,7 @@ uptime when capture starts, so it compares directly with `uptime_us * 1000`.
 | proto_version | u8 | = 1 |
 | fw_version | u8[3] | major, minor, patch |
 | tick_hz | u32 | capture tick rate, e.g. 150000000 |
-| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit, bit3 relays, bit4 invert, bit5 generator + fake responder, bit6 playback, bit7 EDGES16, bit8 SEND_FRAME, bit9 SET_DECODER |
+| caps | u16 | bit0 edges, bit1 ADC line monitor, bit2 RDM transmit, bit3 relays, bit4 invert, bit5 generator + fake responder, bit6 playback, bit7 EDGES16, bit8 SEND_FRAME, bit9 SET_DECODER, bit10 logic probe (LOGIC / SET_LOGIC) |
 | board | char[16] | NUL-padded, "RP2350-Zero revK" |
 
 ### 0x10 PACKET (one per received DMX/RDM packet)
@@ -98,6 +98,28 @@ Runs at the same level in a row just add up, so a sender may also split long
 runs instead of using the escape. EDGES16 uses the escape for runs over 32767
 ticks (218 us); one run is never split across messages.
 
+### 0x13 LOGIC (logic probe runs, firmware 0.5+, while SET_LOGIC has channels on)
+Runs from one of the two logic probe inputs (CH1 = GP2, CH2 = GP15), timed by the
+same PIO run timer as the DMX input. Both channels start in the same clock cycle
+and `t_ns` uses the same time base as PACKET and EDGES, so the probe lines up with
+the DMX data to the tick.
+| field | type | notes |
+|---|---|---|
+| t_ns | u64 | start of the first run in this message; with no runs, the time now |
+| dropped | u32 | runs lost before this message (0 = continuous) |
+| count | u16 | number of u16 entries (up to 512) |
+| ch | u8 | 0 = CH1 (GP2), 1 = CH2 (GP15) |
+| level | u8 | pin level after the last run (1 = high) |
+| runs | u16[count] | u16 run format (below); bit15 = 1 means high |
+
+Only finished runs are sent. A channel that has had no edge for 100 ms sends a
+message with no runs, giving the time now and its level, so the PC can draw a
+quiet line up to the present. Runs are 2 clocks apart (13.3 ns at 150 MHz); the
+first run after SET_LOGIC starts when capture starts. The ceiling is USB: about
+200,000 runs a second over both channels (plus anything else being streamed).
+Beyond that whole messages are dropped and counted in `dropped` and in STATUS
+`logic_dropped`.
+
 ### 0x20 LINE (ADC line monitor, ~10 Hz)
 | field | type | notes |
 |---|---|---|
@@ -123,6 +145,11 @@ values are averages of bits, not bit levels.
 | rx_level | u8 | RX pin level now (1 = mark) |
 | idle_ms | u32 | time since the last edge (0 while data is flowing) |
 | counters | u32 x 15 | runs, packets, breaks, nobreak_packets, framing_errors, glitches, short_breaks, short_mabs, rdm_packets, rdm_checksum_errors, dropped_packets (decoder queue full), dropped_usb, overruns, edges_dropped, rx_crc_errors |
+| logic_mask | u8 | firmware 0.5+: logic probe channels running (bit0 CH1, bit1 CH2) |
+| logic_pull | u8 | firmware 0.5+: 0 none, 1 pull-down, 2 pull-up |
+| logic_dropped | u32 | firmware 0.5+: probe runs dropped since the channels were last switched on |
+
+Older firmware ends STATUS after `counters`; read the logic fields only if present.
 
 ### 0x7F LOG
 `text: char[]` UTF-8, no terminator. Debug messages shown in the app's log.
@@ -139,6 +166,7 @@ values are averages of bits, not bit levels.
 | 0x85 | REBOOT_BOOTSEL | magic:u32 = 0xB007B007. Reboots into the RP2350 ROM USB bootloader (arduino-pico `rp2040.rebootToBootloader()`, which calls the ROM's reset_usb_boot), so the drive RP2350 appears with INFO_UF2.TXT. Copy DMXAnalyser.uf2 onto it and the board restarts with the new firmware |
 | 0x86 | SET_INVERT | on:u8. Decode the line inverted (for reversed A/B) |
 | 0x87 | RESET_STATS | none. Zeroes STATUS counters and packet seq |
+| 0x98 | SET_LOGIC | mask:u8 (bit0 CH1 on GP2, bit1 CH2 on GP15, 0 = off), pull:u8 (0 none, 1 down, 2 up; default 2). Restarts both channels together, replies STATUS. Firmware 0.5+ (HELLO caps bit10). Off after boot; the app sends it again after reconnecting. See `hardware/LOGIC_PROBE.md` for wiring |
 
 ## Generator (fault injection) – draft v1, PC thread proposal
 

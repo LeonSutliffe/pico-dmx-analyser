@@ -27,6 +27,7 @@ from .playback_tab import PlaybackTab
 from .sources import SerialSource, SimSource, list_ports, read_log
 from .console_tab import ConsoleTab
 from .investigate_tab import InvestigateTab
+from .logic_tab import LogicTab
 from . import firmware as FW
 from .firmware_dialog import FirmwareDialog
 from .standards_tab import StandardsTab
@@ -155,7 +156,7 @@ class MainWindow(QMainWindow):
         self.chk_invert = QCheckBox("Invert A/B")
         self.chk_invert.setToolTip("Decode the signal inverted, for cables with A and B swapped")
         self.chk_edges = QCheckBox("Raw edges")
-        self.chk_edges.setToolTip("Stream raw line edges for the Logic tab (more USB traffic)")
+        self.chk_edges.setToolTip("Stream the DMX receiver's raw edges to the Logic tab (more USB traffic)")
         for c in (self.chk_term, self.chk_bias, self.chk_invert, self.chk_edges):
             c.setEnabled(False)
             tb.addWidget(c)
@@ -219,7 +220,8 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_timing(), "Timing")
         self.tabs.addTab(self._tab_rdm(), "RDM")
         self.tabs.addTab(self._tab_packets(), "Packets")
-        self.tabs.addTab(self._tab_logic(), "Logic")
+        self.logic_tab = LogicTab(self._send, self.log, self._tick_hz, lambda: self.paused)
+        self.tabs.addTab(self.logic_tab, "Logic")
         self.tabs.addTab(self._tab_line(), "Line")
         self.standards_tab = StandardsTab(lambda: self.an)
         self.tabs.addTab(self.standards_tab, "Standards")
@@ -416,24 +418,6 @@ class MainWindow(QMainWindow):
         self.pkt_rows = []
         return split
 
-    def _tab_logic(self):
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.addWidget(QLabel("Raw line level from the analyser's receiver (tick 'Raw edges' in the "
-                             "toolbar). Shows the most recent capture; pause to freeze it."))
-        self.logic_plot = pg.PlotWidget()
-        self.logic_plot.setLabel("bottom", "Time", "s")
-        self.logic_plot.setYRange(-0.2, 1.2)
-        self.logic_plot.getAxis("left").setTicks([[(0, "space"), (1, "mark")]])
-        self.logic_plot.showGrid(x=True, y=False, alpha=0.3)
-        self.logic_curve = self.logic_plot.plot(pen=pg.mkPen((80, 220, 120), width=2),
-                                                stepMode="right")
-        lay.addWidget(self.logic_plot, 1)
-        self.logic_info = QLabel("")
-        lay.addWidget(self.logic_info)
-        self.last_edges = None
-        return w
-
     def _tab_line(self):
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -580,6 +564,7 @@ class MainWindow(QMainWindow):
             c.setEnabled(True)
         self.gen_tab.set_connected(True)
         self.play_tab.set_connected(True)
+        self.logic_tab.set_connected(True)
         self.console_tab.set_connected(True)
         self.line_panel.set_demo(getattr(src, "sim", None))
         self.st_conn.setText(f"Connecting to {src.name}… waiting for the analyser to answer")
@@ -600,6 +585,7 @@ class MainWindow(QMainWindow):
             self.reconnect_port = None
         self.gen_tab.set_connected(False)
         self.play_tab.set_connected(False)
+        self.logic_tab.set_connected(False)
         self.console_tab.set_connected(False)
         self.btn_connect.setText("Connect")
         self.btn_demo.setEnabled(True)
@@ -640,7 +626,7 @@ class MainWindow(QMainWindow):
     def clear(self):
         self.an.clear()
         self.pkt_rows = []
-        self.last_edges = None
+        self.logic_tab.clear()
         self.hex_view.clear()
         self.investigate_tab.clear()
         self._send(P.cmd_reset_stats())
@@ -695,7 +681,10 @@ class MainWindow(QMainWindow):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             last = 0.0
+            self.logic_tab.clear()
             for t, msg in (m for p in paths for m in read_log(p)):
+                if isinstance(msg, (P.Edges, P.LogicRuns)):
+                    self.logic_tab.feed(msg)
                 self.an.feed(msg, t)
                 self.an.tick(t)
                 last = t
@@ -761,6 +750,7 @@ class MainWindow(QMainWindow):
                 self.gen_tab.set_supported(bool(msg.caps & P.CAP_GENERATOR))
                 self.play_tab.set_supported(bool(msg.caps & P.CAP_PLAYBACK))
                 self.investigate_tab.caps = msg.caps
+                self.logic_tab.set_caps(msg.caps)
                 self._check_fw(msg)
                 if msg.proto_version != P.PROTO_VERSION:
                     self.log(f"WARNING: app speaks protocol v{P.PROTO_VERSION}, "
@@ -769,10 +759,11 @@ class MainWindow(QMainWindow):
                 self.log(f"Device: {msg.text}")
             elif isinstance(msg, P.Status):
                 self._sync_checks(msg)
+                self.logic_tab.show_status(msg)
             elif isinstance(msg, P.Packet):
                 self.investigate_tab.feed(msg)
-            elif isinstance(msg, P.Edges):
-                self.last_edges = msg
+            elif isinstance(msg, (P.Edges, P.LogicRuns)):
+                self.logic_tab.feed(msg)
             elif isinstance(msg, P.GenStatus):
                 self.gen_tab.show_status(msg)
                 self.console_tab.show_status(msg)
@@ -858,7 +849,7 @@ class MainWindow(QMainWindow):
         if self.paused and not force:
             return
         [self._r_overview, self._r_channels, self._r_timing, self._r_rdm, self._r_packets,
-         self._r_logic, self._r_line, lambda: self.standards_tab.refresh(force),
+         lambda: self.logic_tab.refresh(force), self._r_line, lambda: self.standards_tab.refresh(force),
          lambda: self.investigate_tab.refresh(force), lambda: None][tab]()
 
     def _refresh_status(self):
@@ -1075,27 +1066,6 @@ class MainWindow(QMainWindow):
             lines.append(f"{off:4d}  " + " ".join(f" {b:02X}" for b in chunk) +
                          "   " + "".join(chr(b) if 32 <= b < 127 else "." for b in chunk))
         self.hex_view.setPlainText("\n".join(lines))
-
-    def _r_logic(self):
-        e = self.last_edges
-        if e is None:
-            self.logic_info.setText("No raw capture yet." + ("" if self.chk_edges.isChecked()
-                                                             else " Tick 'Raw edges' first."))
-            return
-        hz = self.an.hello.tick_hz if self.an.hello and self.an.hello.tick_hz else 150e6
-        sec = 1.0 / hz
-        t = [0.0]
-        y = []
-        for r in e.runs:
-            y.append((r >> 31) & 1)
-            t.append(t[-1] + (r & 0x7FFFFFFF) * sec)
-        if not y:
-            return
-        self.logic_curve.setData(np.array(t), np.array(y, float), stepMode="center")
-        txt = f"{len(y)} runs, {t[-1] * 1e6:.1f} µs"
-        if e.dropped:
-            txt += f", {e.dropped} runs dropped before this capture"
-        self.logic_info.setText(txt)
 
     def _r_line(self):
         hist = list(self.an.line_hist)

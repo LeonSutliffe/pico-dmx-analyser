@@ -18,6 +18,29 @@ DEVICES = [
 TICK_HZ = 150_000_000
 BIT_NS = 4000
 SLOT_NS = 11 * BIT_NS
+SIM_CAPS = 0b11111011 | P.CAP_LOGIC
+
+
+def logic_demo_pattern(ch: int):
+    """One period of the demo signal on a logic probe channel, as [(level, ns)].
+    CH1: 9600 bit/s 8N1 text every 100 ms (idle high). CH2: 1 kHz, 25 % duty."""
+    if ch == 1:
+        return [(1, 250_000), (0, 750_000)]
+    bit = 1e9 / 9600
+    bits = []
+    for b in b"Hello DMX\r\n":
+        bits += [0] + [(b >> i) & 1 for i in range(8)] + [1]
+    runs, cur, n = [], bits[0], 0
+    for v in bits:
+        if v == cur:
+            n += 1
+        else:
+            runs.append((cur, n * bit))
+            cur, n = v, 1
+    runs.append((cur, n * bit))
+    used = sum(r[1] for r in runs)
+    runs[-1] = (1, runs[-1][1] + 100_000_000 - used)   # idle high for the rest
+    return runs
 
 
 class Simulator:
@@ -44,7 +67,7 @@ class Simulator:
         self.packets = 0
         self.framing = 0
         self.out = bytearray()
-        self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b11111011, "Simulator"))
+        self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, SIM_CAPS, "Simulator"))
         self.decoder = P.FrameDecoder()
         self.gen = P.GenConfig()
         self.gen_levels = bytearray(513)
@@ -64,12 +87,17 @@ class Simulator:
         self.play_finish = False
         self.play_log = []        # tests: every run actually played
         self.line_fault = "ok"   # demo: ok, short, gnd, contention, heavy, open
+        self.logic_mask = 0
+        self.logic_pull = P.PULL_UP
+        self.logic_t = [0, 0]        # ns up to which each probe channel has been sent
+        self.logic_pos = [0, 0]      # index into its demo pattern
+        self.logic_sent = [0, 0]     # last time a message went out (keep-alive)
 
     # -------------------------------------------------------------- commands
     def write(self, data: bytes):
         for typ, pl in self.decoder.feed(data):
             if typ == P.CMD_GET_INFO:
-                self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, 0b11111011, "Simulator"))
+                self.out += P.encode_message(P.Hello(1, (0, 1, 0), TICK_HZ, SIM_CAPS, "Simulator"))
                 self._status()
             elif typ == P.CMD_SET_RELAYS and len(pl) >= 2:
                 self.term, self.bias = bool(pl[0]), bool(pl[1])
@@ -116,6 +144,12 @@ class Simulator:
                 elif cmd == P.PLAY_FINISH:
                     self.play_finish = True
                 self._play_status()
+            elif typ == P.CMD_SET_LOGIC and pl:
+                self.logic_mask = pl[0] & 3
+                self.logic_pull = pl[1] if len(pl) > 1 else P.PULL_UP
+                self.logic_t = [self.t_ns, self.t_ns]
+                self.logic_pos = [0, 0]
+                self._status()
             elif typ == P.CMD_SEND_RDM:
                 self.out += P.encode_message(P.Log("SEND_RDM not supported by simulator"))
 
@@ -151,6 +185,7 @@ class Simulator:
                     self._play_status()
                 self._line(self.next_line)
                 self.next_line += 100_000_000
+            self._logic()
             while self.next_status <= self.t_ns:
                 self._status()
                 if self.gen.run & 0x7F:
@@ -497,10 +532,38 @@ class Simulator:
         else:
             self.out += P.encode_message(e)
 
+    def _logic(self):
+        tick = 1e9 / TICK_HZ
+        for ch in (0, 1):
+            if not self.logic_mask & (1 << ch):
+                continue
+            pat = logic_demo_pattern(ch)
+            runs, t0 = [], self.logic_t[ch]
+            while True:
+                lvl, ns = pat[self.logic_pos[ch]]
+                if self.logic_t[ch] + ns > self.t_ns:
+                    break
+                runs.append((lvl << 31) | int(round(ns / tick)))
+                self.logic_t[ch] += ns
+                self.logic_pos[ch] = (self.logic_pos[ch] + 1) % len(pat)
+                if len(runs) == 240:
+                    self._logic_msg(ch, t0, runs)
+                    runs, t0 = [], self.logic_t[ch]
+            if runs:
+                self._logic_msg(ch, t0, runs)
+            elif self.t_ns - self.logic_sent[ch] >= 100_000_000:
+                self._logic_msg(ch, self.t_ns, [], pat[self.logic_pos[ch]][0])
+
+    def _logic_msg(self, ch, t_ns, runs, level=None):
+        if level is None:
+            level = 1 - (runs[-1] >> 31)
+        self.out += P.encode_message(P.LogicRuns(ch, int(t_ns), 0, level, runs))
+        self.logic_sent[ch] = self.t_ns
+
     def _status(self):
         c = {k: 0 for k in P.STATUS_COUNTERS}
         c["packets"] = self.packets
         c["framing_errors"] = self.framing
         st = P.Status(self.t_ns // 1000, int(self.term), int(self.bias), self.stream,
-                      int(self.invert), 1, 0, c)
+                      int(self.invert), 1, 0, c, self.logic_mask, self.logic_pull)
         self.out += P.encode_message(st)

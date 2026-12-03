@@ -14,6 +14,7 @@ MSG_HELLO = 0x01
 MSG_PACKET = 0x10
 MSG_EDGES = 0x11
 MSG_EDGES16 = 0x12
+MSG_LOGIC = 0x13
 MSG_LINE = 0x20
 MSG_TX_LINE = 0x21
 MSG_STATUS = 0x30
@@ -35,6 +36,7 @@ CMD_PLAY_RUNS = 0x94
 CMD_PLAY_CTRL = 0x95
 CMD_SEND_FRAME = 0x96
 CMD_SET_DECODER = 0x97
+CMD_SET_LOGIC = 0x98
 PLAY_STOP, PLAY_START, PLAY_PAUSE, PLAY_FINISH = 0, 1, 2, 3
 PLAY_FORCE = 0x80
 RUN_MAX = 0x7FFF
@@ -320,6 +322,34 @@ def decode_edges16(p: bytes) -> "Edges":
 
 
 @dataclass
+class LogicRuns:
+    """LOGIC (0x13): runs from one logic probe channel (0 = CH1 on GP2, 1 = CH2 on GP15).
+    count 0 = keep-alive: the channel has held `level` since its last run, up to t_ns."""
+    ch: int
+    t_ns: int
+    dropped: int
+    level: int          # pin level after the last run
+    runs: list          # u32: bit31 level, bits0-30 ticks
+
+    HDR = "<QIHBB"
+
+    @classmethod
+    def decode(cls, p: bytes) -> "LogicRuns":
+        t, dropped, n, ch, level = struct.unpack_from(cls.HDR, p)
+        words = struct.unpack_from(f"<{(len(p) - 16) // 2}H", p, 16)
+        return cls(ch, t, dropped, level, decode_runs16(words))
+
+    def encode(self) -> bytes:
+        words = encode_runs16(self.runs)
+        return struct.pack(self.HDR, self.t_ns, self.dropped, len(words), self.ch,
+                           self.level) + struct.pack(f"<{len(words)}H", *words)
+
+
+LOGIC_PINS = ("GP2", "GP15")
+PULL_NONE, PULL_DOWN, PULL_UP = 0, 1, 2
+
+
+@dataclass
 class Line:
     t_us: int
     n: int
@@ -363,18 +393,27 @@ class Status:
     rx_level: int
     idle_ms: int
     counters: dict
+    logic_mask: int = 0       # firmware 0.5+: logic probe channels running
+    logic_pull: int = PULL_UP
+    logic_dropped: int = 0
 
     FMT = "<QBBBBBI15I"
+    FMT_LOGIC = "<BBI"
 
     @classmethod
     def decode(cls, p: bytes) -> "Status":
         v = struct.unpack_from(cls.FMT, p)
-        return cls(*v[:7], dict(zip(STATUS_COUNTERS, v[7:])))
+        st = cls(*v[:7], dict(zip(STATUS_COUNTERS, v[7:])))
+        n = struct.calcsize(cls.FMT)
+        if len(p) >= n + struct.calcsize(cls.FMT_LOGIC):
+            st.logic_mask, st.logic_pull, st.logic_dropped = struct.unpack_from(cls.FMT_LOGIC, p, n)
+        return st
 
     def encode(self) -> bytes:
         return struct.pack(self.FMT, self.uptime_us, self.term_on, self.bias_on,
                            self.stream_flags, self.invert, self.rx_level, self.idle_ms,
-                           *[self.counters.get(k, 0) for k in STATUS_COUNTERS])
+                           *[self.counters.get(k, 0) for k in STATUS_COUNTERS]) + \
+            struct.pack(self.FMT_LOGIC, self.logic_mask, self.logic_pull, self.logic_dropped)
 
     @property
     def dropped(self) -> int:
@@ -541,6 +580,7 @@ CAP_PLAYBACK = 1 << 6
 CAP_EDGES16 = 1 << 7
 CAP_SEND_FRAME = 1 << 8
 CAP_SET_DECODER = 1 << 9
+CAP_LOGIC = 1 << 10
 SEQ_TX_OWN = 0xFFFFFFFF
 
 
@@ -549,6 +589,7 @@ DECODERS = {
     MSG_PACKET: Packet.decode,
     MSG_EDGES: Edges.decode,
     MSG_EDGES16: decode_edges16,
+    MSG_LOGIC: LogicRuns.decode,
     MSG_LINE: Line.decode,
     MSG_STATUS: Status.decode,
     MSG_GEN_STATUS: GenStatus.decode,
@@ -560,7 +601,7 @@ DECODERS = {
 TYPE_OF = {Hello: MSG_HELLO, Packet: MSG_PACKET, Edges: MSG_EDGES, Line: MSG_LINE,
            Status: MSG_STATUS, Log: MSG_LOG,
            GenStatus: MSG_GEN_STATUS, TxLine: MSG_TX_LINE,
-           PlayStatus: MSG_PLAY_STATUS}
+           PlayStatus: MSG_PLAY_STATUS, LogicRuns: MSG_LOGIC}
 
 
 def decode_message(msg_type: int, payload: bytes):
@@ -638,3 +679,8 @@ def cmd_set_decoder(bit_ps: int = 0, data_bits: int = 8, parity: int = 0, stop_b
     """bit_ps 0 = normal DMX. parity 0 none, 1 even, 2 odd."""
     return encode_frame(CMD_SET_DECODER, struct.pack("<IBBBIB", bit_ps, data_bits, parity,
                                                      stop_bits, split_us, 0))
+
+
+def cmd_set_logic(mask: int, pull: int = PULL_UP) -> bytes:
+    """Logic probe: mask bit0 = CH1 (GP2), bit1 = CH2 (GP15); pull 0 none, 1 down, 2 up."""
+    return encode_frame(CMD_SET_LOGIC, bytes([mask & 3, pull & 3]))

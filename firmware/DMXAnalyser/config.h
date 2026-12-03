@@ -31,6 +31,14 @@
 #define PIN_BIAS_EN  6   // low = RDM bias resistors on
 #define PIN_TERM_EN  7   // low = 120 ohm termination on
 
+// Two-channel logic probe (firmware 0.5). Fly leads from the Pico's header
+// pins, not on the stripboard: see hardware/LOGIC_PROBE.md. Both are
+// 5 V tolerant pins (on the RP2350 only the ADC pins GP26-29 are not), and on
+// the rev K stripboard their strips carry nothing else.
+#define PIN_LOGIC_CH1 2   // GP2, right header, 3rd pin from the USB end
+#define PIN_LOGIC_CH2 15  // GP15, left header, 8th pin from the USB end
+#define LOGIC_PULL_DEFAULT 2   // 0 none, 1 down, 2 up (pull-downs are unreliable on early RP2350, erratum E9)
+
 // Line monitor dividers: V_adc = V_line/11 + V_3V3*5/11
 // (100k from the line, 20k to GND, 20k to 3V3)
 #define DIV_LINE_GAIN 11

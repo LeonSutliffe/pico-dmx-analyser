@@ -32,8 +32,20 @@ struct EdgeBlock {
   uint32_t runs[EDGE_BLOCK_RUNS];
 };
 
+// Logic probe runs, one channel per block (firmware 0.5)
+#define LOGIC_BLOCK_RUNS 240
+struct LogicBlock {
+  uint64_t t_ns;       // start of the first run (uptime ns); count 0: time now
+  uint32_t dropped;    // runs lost before this block (queue full)
+  uint16_t count;
+  uint8_t ch;          // 0 = CH1, 1 = CH2
+  uint8_t level;       // pin level at the end of the block
+  uint32_t runs[LOGIC_BLOCK_RUNS];   // bit31 level, bits0-30 ticks
+};
+
 extern SpscQueue<Packet, 16> g_packets;
 extern SpscQueue<EdgeBlock, 24> g_edges;
+extern SpscQueue<LogicBlock, 16> g_logic;
 
 // Requests from core 0 to core 1 (applied by core 1 between runs)
 struct Shared {
@@ -51,6 +63,17 @@ struct Shared {
   volatile uint32_t stats_seq;  // odd while core 1 is writing
 };
 extern Shared g_shared;
+
+// Logic probe settings, core 0 -> core 1 (SET_LOGIC)
+struct LogicShared {
+  volatile bool req_pending;
+  uint8_t req_mask, req_pull;
+  volatile uint8_t mask;           // channels running (bit0 CH1, bit1 CH2)
+  volatile uint8_t pull;           // 0 none, 1 down, 2 up
+  volatile bool ok;                // PIO and DMA were available
+  volatile uint32_t dropped;       // runs dropped since enabled (queue full or ring overrun)
+};
+extern LogicShared g_logicsh;
 
 #define TX_WIN_N 8
 
