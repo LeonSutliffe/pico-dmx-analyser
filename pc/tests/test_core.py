@@ -482,3 +482,72 @@ def test_standards_page_text():
     txt = tab.as_text()
     assert "DMX512" in txt and "Standards check" in txt
     assert app is not None
+
+
+def test_logic_message_roundtrip():
+    from dmxanalyser.logic import LogicStore
+    runs = [(1 << 31) | 1000, 50, (1 << 31) | 0x123456, 7]
+    m = P.LogicRuns(1, 5_000_000, 3, 1, runs)
+    frame = P.encode_message(m)
+    (typ, pl), = list(P.FrameDecoder().feed(frame))
+    d = P.decode_message(typ, pl)
+    assert typ == P.MSG_LOGIC and d == m
+    keep = P.LogicRuns(0, 9_000_000, 0, 1, [])
+    assert P.LogicRuns.decode(keep.encode()) == keep
+    assert P.cmd_set_logic(3, P.PULL_UP) == P.encode_frame(P.CMD_SET_LOGIC, bytes([3, 2]))
+    # STATUS carries the probe state, and old STATUS without it still decodes
+    st = P.Status(1, 0, 0, 0, 0, 1, 0, {k: 0 for k in P.STATUS_COUNTERS}, 3, 1, 42)
+    st2 = P.Status.decode(st.encode())
+    assert (st2.logic_mask, st2.logic_pull, st2.logic_dropped) == (3, 1, 42)
+    old = P.Status.decode(st.encode()[:struct_size("<QBBBBBI15I")])
+    assert old.logic_mask == 0
+    store = LogicStore()
+    assert store.feed(d, 150_000_000)
+    t, lv = store.traces[1].arrays()
+    assert list(lv) == [1, 0, 1, 0] and t[0] == 5_000_000
+
+
+def struct_size(fmt):
+    import struct
+    return struct.calcsize(fmt)
+
+
+def test_logic_trace_stats():
+    from dmxanalyser.logic import Trace, guess_baud
+    hz = 150_000_000
+    # 1 kHz, 25 % duty for 10 ms, then a keep-alive 3 ms later
+    period = [(1 << 31) | 37_500, 112_500] * 10
+    tr2 = Trace()
+    tr2.add(0, period, hz, level_after=1)
+    tr2.add(13_000_000, [], hz, level_after=1)
+    assert tr2.end_ns == 13_000_000 and tr2.level == 1
+    s = tr2.stats(0, 10_000_000)
+    assert abs(s["freq"] - 1000) < 1e-6
+    assert abs(s["duty"] - 0.25) < 1e-3
+    assert abs(s["min_high"] - 250_000) < 1 and abs(s["min_low"] - 750_000) < 1
+    x, y = tr2.window(2_100_000, 2_600_000)
+    assert len(x) == len(y) + 1 and x[0] == 2_100_000 and x[-1] == 2_600_000
+    assert list(y) == [1, 0]
+    assert guess_baud(1e9 / 9600) == 9600 and guess_baud(1e9 / 250_000 * 1.01) == 250_000
+    assert guess_baud(1e9 / 7000) is None
+
+
+def test_sim_logic_probe():
+    from dmxanalyser.logic import LogicStore
+    sim = Simulator(faults=False)
+    sim.write(P.cmd_set_logic(3))
+    sim.advance(0.5)
+    store = LogicStore()
+    dec = P.FrameDecoder()
+    n = 0
+    for typ, pl in dec.feed(sim.read()):
+        m = P.decode_message(typ, pl)
+        if isinstance(m, P.LogicRuns):
+            store.feed(m, 150_000_000)
+            n += 1
+    assert n > 2
+    end = store.latest_ns()
+    s1 = store.traces[1].stats(end - 100e6, end)
+    assert abs(s1["freq"] - 1000) < 1 and abs(s1["duty"] - 0.25) < 0.01
+    s0 = store.traces[0].stats(end - 300e6, end)
+    assert s0["baud"] == 9600

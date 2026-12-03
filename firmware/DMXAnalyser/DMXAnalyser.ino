@@ -1,7 +1,8 @@
 // DMX / RDM analyser firmware for the Waveshare RP2350-Zero (rev K board).
 //
 // Core 1: PIO + DMA capture of the RS-485 receive line, DMX/RDM decoding,
-//         and the transmit side (fault generator, fake RDM responder, SEND_RDM).
+//         the transmit side (fault generator, fake RDM responder, SEND_RDM)
+//         and the two-channel logic probe.
 // Core 0: USB link to the PC app, ADS1015 line monitor, relays.
 //
 // Build with the "Raspberry Pi Pico/RP2040/RP2350" core by Earle Philhower,
@@ -15,10 +16,13 @@
 #include "linemon.h"
 #include "txengine.h"
 #include "runcodec.h"
+#include "logic.h"
 
 SpscQueue<Packet, 16> g_packets;
 SpscQueue<EdgeBlock, 24> g_edges;
+SpscQueue<LogicBlock, 16> g_logic;
 Shared g_shared;
+LogicShared g_logicsh;
 TxShared g_tx;
 PlayShared g_play;
 
@@ -26,7 +30,7 @@ static uint8_t stream_mask = STREAM_DEFAULT;
 static bool term_on = false, bias_on = false;
 static bool was_connected = false;
 static uint32_t last_status_ms = 0;
-static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080 | 0x0100 | 0x0200;  // edges, ADC, RDM tx, relays, invert, generator, playback, EDGES16, SEND_FRAME, SET_DECODER
+static uint16_t caps = 0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0010 | 0x0020 | 0x0040 | 0x0080 | 0x0100 | 0x0200 | 0x0400;  // edges, ADC, RDM tx, relays, invert, generator, playback, EDGES16, SEND_FRAME, SET_DECODER, LOGIC
 static uint32_t last_gen_status_ms = 0;
 static uint32_t last_play_status_ms = 0;
 static uint8_t play_esc = 0;          // PLAY_RUNS escape entries still to come
@@ -85,6 +89,8 @@ static void send_status() {
     uint8_t term, bias, stream, invert, rx_level;
     uint32_t idle_ms;
     uint32_t c[15];
+    uint8_t logic_mask, logic_pull;
+    uint32_t logic_dropped;
   } m;
   m.uptime_us = time_us_64();
   m.term = term_on; m.bias = bias_on; m.stream = stream_mask;
@@ -96,6 +102,7 @@ static void send_status() {
   m.c[6] = s.short_breaks;    m.c[7] = s.short_mabs;       m.c[8] = s.rdm_packets;
   m.c[9] = s.rdm_checksum_errors; m.c[10] = s.dropped_packets; m.c[11] = proto_dropped_usb;
   m.c[12] = s.overruns;       m.c[13] = g_shared.edges_dropped; m.c[14] = proto_rx_crc_errors;
+  m.logic_mask = g_logicsh.mask; m.logic_pull = g_logicsh.pull; m.logic_dropped = g_logicsh.dropped;
   proto_send(MSG_STATUS, &m, sizeof(m));
   last_status_ms = millis();
 }
@@ -159,32 +166,39 @@ static void play_append(const uint8_t *p, size_t n) {
   if (take < runs) g_play.overflows = g_play.overflows + (runs - take);
 }
 
-// EDGES as u16 runs: bit15 level, bits 0-14 ticks; a value with bits 0-14 = 0
-// is followed by the 32-bit tick count as two u16 (low, high).
-static void send_edges16(const EdgeBlock *e) {
+// Runs as u16 (see runcodec.h), split into messages of at most 512 entries.
+// EDGES16 header: t_ns, dropped, count. LOGIC adds ch and the level after the
+// last run of each message.
+static void send_runs16(uint8_t type, const uint32_t *runs, uint16_t count, uint64_t t_ns,
+                        uint32_t dropped, int ch = -1, uint8_t end_level = 0) {
   static uint16_t out[520];
   uint32_t hz = g_shared.tick_hz;
-  uint64_t t_ns = e->t_ns;
   uint64_t chunk_ticks = 0;
   uint16_t n = 0;
-  uint32_t dropped = e->dropped;
-  auto flush = [&]() {
-    if (!n) return;
-    struct __attribute__((packed)) { uint64_t t_ns; uint32_t dropped; uint16_t count; } h = {t_ns, dropped, n};
-    proto_send(MSG_EDGES16, &h, sizeof(h), out, n * sizeof(uint16_t));
+  bool last_high = !end_level;
+  auto flush = [&](bool force) {
+    if (!n && !force) return;
+    struct __attribute__((packed)) { uint64_t t_ns; uint32_t dropped; uint16_t count; uint8_t ch, level; } h =
+        {t_ns, dropped, n, (uint8_t)(ch < 0 ? 0 : ch), (uint8_t)!last_high};
+    proto_send(type, &h, ch < 0 ? 14 : sizeof(h), out, n * sizeof(uint16_t));
     t_ns += chunk_ticks * 1000000000ull / hz;
     chunk_ticks = 0;
     n = 0;
     dropped = 0;
   };
-  for (uint16_t i = 0; i < e->count; i++) {
-    uint32_t r = e->runs[i];
+  for (uint16_t i = 0; i < count; i++) {
+    uint32_t r = runs[i];
     uint32_t ticks = r & 0x7FFFFFFF;
-    if (n + 3 > 512) flush();
+    if (n + 3 > 512) flush(false);
     n += run16_encode(r >> 31, ticks, out + n);
+    last_high = r >> 31;
     chunk_ticks += ticks ? ticks : 1;
   }
-  flush();
+  flush(count == 0);
+}
+
+static void send_edges16(const EdgeBlock *e) {
+  send_runs16(MSG_EDGES16, e->runs, e->count, e->t_ns, e->dropped);
 }
 
 // Wait (briefly) for core 1 to take a request
@@ -273,6 +287,18 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       if (!g_tx.fmt_ok) proto_log("SET_DECODER: format not supported (5-8 data bits, parity 0-2, 1-2 stop bits, 1 kbit/s to 1 Mbit/s)");
       send_status();
       break;
+    case CMD_SET_LOGIC:
+      if (n < 1) break;
+      g_logicsh.req_mask = p[0] & 3;
+      g_logicsh.req_pull = n >= 2 ? p[1] : LOGIC_PULL_DEFAULT;
+      g_logicsh.req_pending = true;
+      wait_core1(g_logicsh.req_pending);
+      if (p[0] & 3) {
+        if (!g_logicsh.ok) proto_log("logic probe unavailable: no free PIO state machines or DMA channels");
+        else if (g_logicsh.req_pending) proto_log("SET_LOGIC: timed out");
+      }
+      send_status();
+      break;
     case CMD_GEN_CONFIG:
       if (n < sizeof(GenConfig)) { proto_log("GEN_CONFIG: need %u bytes", (unsigned)sizeof(GenConfig)); break; }
       memcpy(&g_tx.cfg, p, sizeof(GenConfig));
@@ -351,6 +377,14 @@ void loop() {
     g_edges.release();
   }
 
+  for (int i = 0; i < 4; i++) {
+    LogicBlock *b = g_logic.read_slot();
+    if (!b) break;
+    if (connected)
+      send_runs16(MSG_LOGIC, b->runs, b->count, b->t_ns, b->dropped, b->ch, b->level);
+    g_logic.release();
+  }
+
   LineReport lr;
   if (linemon_poll(lr) && connected && (stream_mask & STREAM_LINE))
     proto_send(MSG_LINE, &lr, sizeof(lr));
@@ -367,9 +401,11 @@ void loop() {
 void setup1() {
   if (!capture_begin()) g_shared.capture_ok = false;
   if (!txe_begin()) g_shared.capture_ok = false;
+  logic_begin();   // g_logicsh.ok says whether it worked
 }
 
 void loop1() {
   capture_poll();
   txe_poll();
+  logic_poll();
 }

@@ -24,7 +24,7 @@
 #define RING_WORDS (1u << (RING_BITS - 2))    // 8192 runs, ~30 ms at the worst-case rate
 static uint32_t ring[RING_WORDS] __attribute__((aligned(1 << RING_BITS)));
 
-static uint16_t prog_instr[11];
+static uint16_t prog_instr[RUN_TIMER_LEN];
 static pio_program_t prog;
 static PIO pio;
 static int sm = -1;
@@ -46,7 +46,7 @@ static EdgeBlock *edge_cur = nullptr;
 static uint32_t edge_pending_drop = 0;
 static uint32_t edge_block_ms = 0;
 
-static void build_program() {
+void run_timer_program(uint16_t *instr, pio_program_t &p) {
   // 0: mov x, ~null        ; low run: x = 0xFFFFFFFF
   // 1: jmp pin, 3          ; line went high -> low run over
   // 2: jmp x--, 1
@@ -58,22 +58,24 @@ static void build_program() {
   // 8: jmp x--, 6
   // 9: mov isr, x          ; push ~n (bit 31 set)
   // 10: push block         ; (wrap to 0)
-  prog_instr[0] = pio_encode_mov_not(pio_x, pio_null);
-  prog_instr[1] = pio_encode_jmp_pin(3);
-  prog_instr[2] = pio_encode_jmp_x_dec(1);
-  prog_instr[3] = pio_encode_mov_not(pio_isr, pio_x);
-  prog_instr[4] = pio_encode_push(false, true);
-  prog_instr[5] = pio_encode_mov_not(pio_x, pio_null);
-  prog_instr[6] = pio_encode_jmp_pin(8);
-  prog_instr[7] = pio_encode_jmp(9);
-  prog_instr[8] = pio_encode_jmp_x_dec(6);
-  prog_instr[9] = pio_encode_mov(pio_isr, pio_x);
-  prog_instr[10] = pio_encode_push(false, true);
-  memset(&prog, 0, sizeof(prog));
-  prog.instructions = prog_instr;
-  prog.length = 11;
-  prog.origin = -1;
+  instr[0] = pio_encode_mov_not(pio_x, pio_null);
+  instr[1] = pio_encode_jmp_pin(3);
+  instr[2] = pio_encode_jmp_x_dec(1);
+  instr[3] = pio_encode_mov_not(pio_isr, pio_x);
+  instr[4] = pio_encode_push(false, true);
+  instr[5] = pio_encode_mov_not(pio_x, pio_null);
+  instr[6] = pio_encode_jmp_pin(8);
+  instr[7] = pio_encode_jmp(9);
+  instr[8] = pio_encode_jmp_x_dec(6);
+  instr[9] = pio_encode_mov(pio_isr, pio_x);
+  instr[10] = pio_encode_push(false, true);
+  memset(&p, 0, sizeof(p));
+  p.instructions = instr;
+  p.length = RUN_TIMER_LEN;
+  p.origin = -1;
 }
+
+static void build_program() { run_timer_program(prog_instr, prog); }
 
 static void on_packet(const Packet &p, void *) {
   Packet *q = g_packets.write_slot();
@@ -141,7 +143,7 @@ bool capture_begin() {
   if (sm < 0) return false;
 
   pio_sm_config c = pio_get_default_sm_config();
-  sm_config_set_wrap(&c, offset, offset + 10);
+  sm_config_set_wrap(&c, offset, offset + RUN_TIMER_LEN - 1);
   sm_config_set_jmp_pin(&c, PIN_DMX_RX);
   sm_config_set_in_pins(&c, PIN_DMX_RX);
   sm_config_set_in_shift(&c, false, false, 32);

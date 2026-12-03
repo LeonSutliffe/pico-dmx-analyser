@@ -27,6 +27,8 @@ jobs:
         run: g++ -std=gnu++17 -O2 -Wall -Wextra -I../DMXAnalyser test_decoder.cpp ../DMXAnalyser/decoder.cpp -o test_decoder && ./test_decoder
       - name: Generator / responder / playback / probe test
         run: g++ -std=gnu++17 -O2 -Wall -Wextra -I../DMXAnalyser test_generator.cpp ../DMXAnalyser/decoder.cpp ../DMXAnalyser/txbuild.cpp ../DMXAnalyser/generator.cpp ../DMXAnalyser/rdm_responder.cpp -o test_generator && ./test_generator
+      - name: Logic probe test
+        run: g++ -std=gnu++17 -O2 -Wall -Wextra -I../DMXAnalyser test_logic.cpp -o test_logic && ./test_logic
       - name: Line monitor test
         run: g++ -std=gnu++17 -O1 -Istubs -I../DMXAnalyser test_linemon.cpp ../DMXAnalyser/linemon.cpp -o test_linemon && ./test_linemon
 

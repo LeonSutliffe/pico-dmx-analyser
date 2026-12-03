@@ -36,7 +36,7 @@ offers the firmware that matches the app. Tag a commit `v0.1.0` (etc.) to get th
 
 The window has two areas. **Analysis** (listening): Overview (health, timing vs spec, problem list), Channels (512-channel grid, flicker,
 channel history), Timing (refresh, break, MAB, jitter), RDM (device list, address overlaps,
-traffic with NACKs/timeouts/late replies), Packets (raw bytes), Logic (raw line edges),
+traffic with NACKs/timeouts/late replies), Packets (raw bytes), Logic (two-channel logic probe on GP2/GP15 plus the DMX receiver's raw edges, with frequency, duty, pulse widths and a bit rate guess),
 Line (A/B voltages, differential, common mode), Standards, Investigate, Log. **Emulation**
 (sending): Console, Generator and Playback, with a line check panel showing A/B levels while the analyser drives the line, and
 warnings for a short, a short to ground, a heavy or missing load, or another driver fighting.

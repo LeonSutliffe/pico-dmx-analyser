@@ -1,6 +1,6 @@
 # DMX analyser firmware (RP2350-Zero, rev K board)
 
-Version 0.4.0. Analyser, plus a DMX fault generator / live console, a fake RDM
+Version 0.5.0. Analyser, plus a DMX fault generator / live console, a fake RDM
 responder, playback of recordings and tools for investigating other protocols. It only transmits when the PC app
 asks it to.
 
@@ -76,6 +76,16 @@ USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
   gaps between slots) and then listens; each reply shows up as its own packet.
 - Raw EDGES16 can run alongside decoded packets for a bit-exact view.
 
+### Logic probe (firmware 0.5)
+
+- Two extra inputs, CH1 on GP2 and CH2 on GP15, for signals the RS-485 receiver
+  can't read (TTL UARTs, PWM, 3.3 V / 5 V logic). Fly leads from the Pico, the
+  stripboard is unchanged: wiring and input protection in `../hardware/LOGIC_PROBE.md`.
+- Each channel runs the same PIO run timer as the DMX input on its own state
+  machine and DMA ring; both start in the same clock cycle and share the DMX
+  time base, so all three line up to 13 ns. Streamed as LOGIC messages
+  (SET_LOGIC switches channels and the pull-up/down), alongside everything else.
+
 ### Live console and firmware updates
 
 - The live console in the PC app drives the generator and updates levels as the
@@ -91,6 +101,8 @@ USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
 | `DMXAnalyser/version.h` | firmware version (read by the app build too) |
 | `DMXAnalyser/config.h` | pins and settings. Swap `PIN_DMX_TX`/`PIN_DMX_RX` here if no data ever decodes |
 | `DMXAnalyser/capture.cpp` | PIO program, DMA ring, feeds the decoder |
+| `DMXAnalyser/logic.cpp` | logic probe: two PIO state machines + DMA rings on GP2/GP15, runs to core 0 |
+| `DMXAnalyser/logic_runs.h` | turns the probe's PIO words into exact runs (no Pico code) |
 | `DMXAnalyser/decoder.cpp` | DMX/RDM decoding and timing, no Pico code (tested on a PC) |
 | `DMXAnalyser/linemon.cpp` | ADS1015 line monitor |
 | `DMXAnalyser/txengine.cpp` | TX PIO program and DMA, runs the generator, responder and SEND_RDM on core 1 |
@@ -101,6 +113,7 @@ USB serial). The PC app uses it; `host/dmx_monitor.py` is a small bench check.
 | `DMXAnalyser/protocol.cpp` | COBS + CRC framing |
 | `tests/test_decoder.cpp` | PC test of the decoder with simulated DMX, RDM, errors |
 | `tests/test_generator.cpp` | PC loopback test: every generator fault, the responder, and record/playback through the u16 run format, decoded by the analyser's own decoder |
+| `tests/test_logic.cpp` | logic probe run decoding against a model of the PIO program, and the u16 run format |
 | `tests/test_linemon.cpp` | line monitor timing and fault flags against a simulated ADS1015 (uses `tests/stubs/`) |
 | `host/dmx_monitor.py` | command-line monitor for bench testing |
 
