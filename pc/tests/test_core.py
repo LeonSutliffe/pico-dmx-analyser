@@ -551,3 +551,68 @@ def test_sim_logic_probe():
     assert abs(s1["freq"] - 1000) < 1 and abs(s1["duty"] - 0.25) < 0.01
     s0 = store.traces[0].stats(end - 300e6, end)
     assert s0["baud"] == 9600
+
+
+def test_spreads_render_and_overlap():
+    from dmxanalyser.spreads import Spread, problems, render
+    a = Spread(1, 5, 0, 100)
+    assert a.values() == {1: 0, 2: 25, 3: 50, 4: 75, 5: 100}
+    # backwards address range and falling values
+    assert Spread(10, 8, 255, 0).values() == {10: 255, 9: 128, 8: 0}
+    assert Spread(20, 20, 0, 200).values() == {20: 0}
+    out = render([a, Spread(6, 6, 7, 7), Spread(512, 510, 255, 253)])
+    assert len(out) == 512
+    assert list(out[:7]) == [0, 25, 50, 75, 100, 7, 0]
+    assert list(out[509:]) == [253, 254, 255]
+    full = render([Spread(1, 512, 0, 255)])
+    assert full[0] == 0 and full[511] == 255 and list(full) == sorted(full)
+    assert render([]) == bytes(512)
+    # overlaps flag both spreads, touching ranges are fine
+    assert problems([a, Spread(6, 9, 0, 0)]) == {}
+    bad = problems([a, Spread(9, 12, 0, 0), Spread(7, 5, 0, 0)])
+    assert set(bad) == {0, 2} and "5" in bad[0]
+    assert "address" in problems([Spread(0, 4, 0, 0)])[0]
+    assert "value" in problems([Spread(1, 4, 0, 300)])[0]
+    try:
+        render([a, Spread(3, 4, 0, 0)])
+        raise AssertionError("overlap not refused")
+    except ValueError as e:
+        assert "overlaps" in str(e)
+
+
+def test_generator_spreads_sent():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest = __import__("pytest")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from dmxanalyser.gen_tab import GeneratorTab, SPREADS
+    from dmxanalyser.spreads import Spread
+    app = QApplication.instance() or QApplication([])
+    sent = []
+    tab = GeneratorTab(sent.append, lambda *_: None)
+    tab.set_connected(True)
+    tab.pattern.setCurrentIndex(SPREADS)
+    tab.set_spreads([Spread(1, 3, 0, 254), Spread(10, 11, 50, 60)])
+    tab.btn_run.setChecked(True)
+
+    def levels():
+        out = bytearray(512)
+        for frame in sent:
+            (typ, pl), = list(P.FrameDecoder().feed(frame))
+            if typ == P.CMD_GEN_LEVELS:
+                off = pl[0] | pl[1] << 8
+                out[off - 1:off - 1 + len(pl) - 2] = pl[2:]
+        return out
+    lv = levels()
+    assert list(lv[:4]) == [0, 127, 254, 0] and list(lv[9:12]) == [50, 60, 0]
+    # an overlapping edit is flagged and leaves the output alone
+    sent.clear()
+    tab.add_spread(2, 4, 9, 9)
+    assert not any(list(P.FrameDecoder().feed(f))[0][0] == P.CMD_GEN_LEVELS for f in sent)
+    assert "overlaps" in tab.spread_msg.text()
+    tab.spread_table.selectRow(2)
+    tab._remove_spreads()
+    assert len(tab.spreads()) == 2 and "overlaps" not in tab.spread_msg.text()
+    tab.btn_run.setChecked(False)
+    assert app is not None
