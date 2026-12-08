@@ -38,6 +38,7 @@ LINE_CM_MIN, LINE_CM_MAX = -7.0, 12.0     # RS-485 common-mode range, volts
 LINE_CM_WARN_MIN, LINE_CM_WARN_MAX = -1.0, 6.0
 LINE_DIFF_RX_MIN = 0.2
 LINE_DIFF_TX_MIN = 1.5
+UNDECODED_GRACE_S = 1.0   # line switching this long with no packet = not decoding
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 
@@ -267,6 +268,7 @@ class Analyzer:
         self.lost_reported = False
         self.t0_us: float | None = None
         self.last_seq: int | None = None
+        self.undecoded_since: float | None = None
 
     def resume(self):
         """Forget continuity after a pause or reconnect, so the time we weren't
@@ -280,6 +282,7 @@ class Analyzer:
         self.slot_hist.clear()
         self.last_seq = None
         self.lost_reported = False
+        self.undecoded_since = None
 
     def _t(self, t_us: int) -> float:
         """Device time in seconds since first message."""
@@ -739,11 +742,13 @@ class Analyzer:
             if d_hi < LINE_DIFF_RX_MIN and d_lo < -1.0:
                 self.issue("reversed", WARNING, "A and B may be reversed",
                            "Line is mostly negative (A below B). Swap pins 2 and 3, or use Invert", t)
-            elif self.total_packets == 0 or (self.total_packets > 20 and
+            elif self._no_packets_for(t) or (self.total_packets > 20 and
                                              self.total_flags / self.total_packets > 0.5):
                 self.issue("undecodable", WARNING, "Signal present but not decoding",
                            "The line is switching but packets are bad or missing. "
                            "A and B may be swapped (pins 2 and 3)", t)
+        else:
+            self.undecoded_since = None
         if not LINE_CM_MIN <= cm <= LINE_CM_MAX:
             self.issue("cm_range", ERROR, "Common-mode voltage out of range",
                        f"{cm:.2f} V vs analyser ground (RS-485 allows -7 to +12 V)", t)
@@ -755,6 +760,17 @@ class Analyzer:
             if pp > 0.5:
                 self.issue("hum", WARNING, "Noise or hum on the line",
                            f"Common-mode moving by {pp:.2f} V", t)
+
+    def _no_packets_for(self, t: float) -> bool:
+        """True once the line has been switching for UNDECODED_GRACE_S with no packet.
+        Right after Clear (or connect/resume) the analyser drops the partial packet and
+        waits for the next break, so a line sample can arrive before the first packet."""
+        if self.total_packets:
+            self.undecoded_since = None
+            return False
+        if self.undecoded_since is None:
+            self.undecoded_since = t
+        return t - self.undecoded_since >= UNDECODED_GRACE_S
 
     def _tx_line(self, tl):
         t = self._t(tl.t_us)
