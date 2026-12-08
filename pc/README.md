@@ -80,6 +80,14 @@ The analyser refuses to transmit on a line that already has a controller unless
 "Allow on a busy line" is ticked. Electrical faults (dead line, ground offset, noise) can't
 be generated.
 
+**Spreads** (Channel levels > Pattern > Spreads): add rows of start address, end address,
+start value and end value. Each spread sets its channels in a straight line from the start
+value to the end value (e.g. 1-11, 0 to 250 gives 0, 25, 50 … 250); the end address may be
+below the start to run backwards. Any number of spreads can be active at once, but they must
+not overlap: overlapping rows turn red, are named under the table, and the output stays as it
+was until they are fixed. Channels outside every spread are 0. Spreads are turned into
+ordinary GEN_LEVELS by the app, so no firmware change is needed.
+
 ## Run from source
 ```
 cd pc
@@ -96,6 +104,7 @@ python -m pytest tests   # needs pytest
 - `dmxanalyser/compliance.py` – the Standards report
 - `dmxanalyser/investigate.py` – grouping, byte statistics, checksum guess, soft UART
 - `dmxanalyser/firmware.py` – finding the bootloader drive and copying the UF2
+- `dmxanalyser/spreads.py` – generator spreads (linear runs of channel values, overlap check)
 - `dmxanalyser/simulator.py` – fake analyser for demo mode and tests
 - `dmxanalyser/sources.py` – serial port, simulator, log files
 - `dmxanalyser/app.py`, `widgets.py` – the Qt user interface

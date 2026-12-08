@@ -6,14 +6,16 @@ import math
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout,
-    QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QVBoxLayout, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QTableWidget,
+    QVBoxLayout, QWidget,
 )
 
 import pyqtgraph as pg
 import numpy as np
 
 from . import protocol as P
+from . import spreads as S
 
 # name: (refresh Hz, slots, break µs, MAB µs, bit ns, interslot µs, stop bits)
 PRESETS = {
@@ -30,7 +32,9 @@ PRESETS = {
 }
 
 PATTERNS = ["Fixed level", "Ramp (all channels)", "Chase", "Channel = its number",
-            "Alternating 0 / 255"]
+            "Alternating 0 / 255", "Spreads"]
+SPREADS = PATTERNS.index("Spreads")
+SPREAD_COLS = ("Start address", "End address", "Start value", "End value")
 
 
 def spin(lo, hi, val, step=1, suffix="", dec=None):
@@ -55,6 +59,7 @@ class GeneratorTab(QWidget):
         self.log = log
         self.running = False
         self.phase = 0.0
+        self._spread_out = bytes(512)       # last valid spread levels (kept while table is bad)
         self._build()
         self.debounce = QTimer(self, singleShot=True, interval=150)
         self.debounce.timeout.connect(self._apply)
@@ -178,6 +183,40 @@ class GeneratorTab(QWidget):
         f.addRow("Level", lv)
         self.speed = spin(0.1, 10, 1, 0.1, "Hz", 1)
         f.addRow("Pattern speed", self.speed)
+        self.spread_box = QWidget()
+        sb = QVBoxLayout(self.spread_box)
+        sb.setContentsMargins(0, 0, 0, 0)
+        help_ = QLabel("Each spread sets channels from its start to its end address, going in a "
+                       "straight line from the start value to the end value. Spreads must not "
+                       "overlap. Channels outside every spread are 0.")
+        help_.setWordWrap(True)
+        help_.setStyleSheet("color: gray")
+        sb.addWidget(help_)
+        self.spread_table = QTableWidget(0, len(SPREAD_COLS))
+        self.spread_table.setHorizontalHeaderLabels(SPREAD_COLS)
+        self.spread_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.spread_table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.spread_table.setMinimumHeight(140)
+        sb.addWidget(self.spread_table, 1)
+        btns = QHBoxLayout()
+        b = QPushButton("Add spread")
+        b.clicked.connect(lambda: self.add_spread())
+        btns.addWidget(b)
+        b = QPushButton("Remove selected")
+        b.clicked.connect(self._remove_spreads)
+        btns.addWidget(b)
+        b = QPushButton("Clear")
+        b.clicked.connect(self._clear_spreads)
+        btns.addWidget(b)
+        btns.addStretch(1)
+        sb.addLayout(btns)
+        self.spread_msg = QLabel("")
+        self.spread_msg.setWordWrap(True)
+        sb.addWidget(self.spread_msg)
+        f.addRow(self.spread_box)
+        self.pattern.currentIndexChanged.connect(self._pattern_changed)
+        self.add_spread(1, 16, 0, 255)
+        self._pattern_changed()
         grid.addWidget(g, 1, 1)
 
         # fake RDM device
@@ -371,8 +410,76 @@ class GeneratorTab(QWidget):
             return bytes(lvl if (ch % 16) == pos else 0 for ch in range(512))
         if p == 3:
             return bytes((ch + 1) & 0xFF for ch in range(512))
+        if p == SPREADS:
+            return self._spread_out
         return bytes(0 if ch % 2 else 255 for ch in range(512))
 
+    # ------------------------------------------------------------ spreads
+    def _pattern_changed(self, *_):
+        sp = self.pattern.currentIndex() == SPREADS
+        self.spread_box.setVisible(sp)
+        self.level.setEnabled(self.pattern.currentIndex() in (0, 2))
+        self.speed.setEnabled(self.pattern.currentIndex() in (1, 2))
+
+    def add_spread(self, start=None, end=None, v0=0, v1=255):
+        """Add a row. With no addresses, it starts just after the highest spread so far."""
+        if start is None:
+            used = [s.hi for s in self.spreads()]
+            start = min(512, max(used, default=0) + 1)
+            end = min(512, start + 15)
+        r = self.spread_table.rowCount()
+        self.spread_table.insertRow(r)
+        for c, (lo, hi, val) in enumerate(((1, 512, start), (1, 512, end), (0, 255, v0),
+                                           (0, 255, v1))):
+            w = spin(lo, hi, val)
+            w.valueChanged.connect(self._spreads_changed)
+            self.spread_table.setCellWidget(r, c, w)
+        self._spreads_changed()
+
+    def _remove_spreads(self):
+        rows = sorted({i.row() for i in self.spread_table.selectedIndexes()}, reverse=True)
+        if not rows and self.spread_table.rowCount():
+            rows = [self.spread_table.rowCount() - 1]
+        for r in rows:
+            self.spread_table.removeRow(r)
+        self._spreads_changed()
+
+    def _clear_spreads(self):
+        self.spread_table.setRowCount(0)
+        self._spreads_changed()
+
+    def spreads(self) -> list[S.Spread]:
+        t = self.spread_table
+        return [S.Spread(*(t.cellWidget(r, c).value() for c in range(len(SPREAD_COLS))))
+                for r in range(t.rowCount())]
+
+    def set_spreads(self, spreads):
+        self.spread_table.setRowCount(0)
+        for s in spreads:
+            self.add_spread(s.start_addr, s.end_addr, s.start_value, s.end_value)
+        self._spreads_changed()
+
+    def _spreads_changed(self, *_):
+        sp = self.spreads()
+        bad = S.problems(sp)
+        for r in range(self.spread_table.rowCount()):
+            style = "background: #f4c7c3" if r in bad else ""
+            for c in range(len(SPREAD_COLS)):
+                self.spread_table.cellWidget(r, c).setStyleSheet(style)
+        if bad:
+            self.spread_msg.setStyleSheet("color: #c33")
+            self.spread_msg.setText("Not sent, output unchanged. " + "; ".join(
+                f"Spread {i + 1} {why}" for i, why in sorted(bad.items())) + ".")
+            return
+        self._spread_out = S.render(sp)
+        n = sum(s.hi - s.lo + 1 for s in sp)
+        self.spread_msg.setStyleSheet("color: gray")
+        self.spread_msg.setText(f"{len(sp)} spread(s), {n} channel(s) set." if sp
+                                else "No spreads: all channels 0.")
+        if self.pattern.currentIndex() == SPREADS:
+            self._levels_changed()
+
+    # ------------------------------------------------------------ levels
     def _send_levels(self):
         data = self._levels()
         for off in range(0, 512, 256):
