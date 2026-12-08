@@ -18,6 +18,7 @@
 #include "config.h"
 #include "shared.h"
 #include "txengine.h"
+#include "capture.h"
 #include "txbuild.h"
 #include "generator.h"
 #include "rdm_responder.h"
@@ -171,6 +172,7 @@ static void send_spec(const TxPacketSpec &p, bool invert, uint64_t start_at_us) 
   while (time_us_64() + 4 < start_at_us) tight_loop_contents();
   pio_sm_set_enabled(pio, sm, false);
   if (invert) tx_polarity(true);
+  capture_hold_mark(true);
   en(true);
   dma_play(txbuf[0], tx.n);
   uint64_t t0 = time_us_64();
@@ -179,6 +181,8 @@ static void send_spec(const TxPacketSpec &p, bool invert, uint64_t start_at_us) 
   while (!tx_done() && time_us_64() < timeout) tight_loop_contents();
   en(false);
   if (invert) tx_polarity(false);
+  busy_wait_us_32(2);               // receiver enable time
+  capture_hold_mark(false);
   echo(p.slots, p.n, p.no_break, p.break_ns, p.mab_ns, t0 + 4, len_ps);
 }
 
@@ -489,6 +493,9 @@ void txe_on_request(const Packet &p, uint64_t last_word_us) {
   uint64_t now = time_us_64();
   uint64_t end_us = (p.h.t_start_ns + p.h.length_ns) / 1000ull;
   if (end_us > now || now - end_us > 3000) end_us = last_word_us + 8;
+  // Too late to keep the reply delay (core 1 was held up): stay quiet
+  // rather than talk over the controller's next packet.
+  if (now > end_us + reply.delay_us + 500) return;
   // The 4 us lead-in mark counts towards the turnaround
   uint64_t start_at = end_us + reply.delay_us - 4;
   send_once(reply.data, reply.n, reply.no_break, start_at);

@@ -11,3 +11,4 @@ void run_timer_program(uint16_t *instr, pio_program_t &p);
 
 bool capture_begin();     // set up PIO and DMA, returns false if no PIO/DMA free
 void capture_poll();      // read new runs, decode, handle requests; call in loop1()
+void capture_hold_mark(bool on);  // read the RX pin as mark while we transmit

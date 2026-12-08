@@ -234,6 +234,13 @@ void DmxDecoder::slot_run(bool high, uint64_t t0, uint64_t len) {
   }
 }
 
+bool DmxDecoder::rdm_last_byte_started() const {
+  if (!pkt_open_ || pkt_.h.slot_count < 3 || pkt_.slots[0] != 0xCC || pkt_.slots[1] != 0x01) return false;
+  uint16_t msg_len = pkt_.slots[2];
+  if (msg_len < 24) return false;
+  return pkt_.h.slot_count + (in_slot_ ? 1u : 0u) >= msg_len + 2u;
+}
+
 void DmxDecoder::finish_slot(bool stop_ok) {
   in_slot_ = false;
   if (!pkt_open_) return;

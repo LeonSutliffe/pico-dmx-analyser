@@ -86,7 +86,24 @@ static void on_packet(const Packet &p, void *) {
   } else {
     dropped_packets++;
   }
-  if (in_fast_flush) txe_on_request(p, last_word_us);
+  // Hand RDM requests to the fake responder. Normally the request is closed
+  // by the fast flush below, but any edge after its last byte (the
+  // controller switching its driver off, noise) completes the last slot
+  // first, and the decoder then closes the packet on its RDM length.
+  if (in_fast_flush || (p.h.flags & PF_END_RDM_LEN)) txe_on_request(p, last_word_us);
+}
+
+// While the analyser drives the line the module's receiver is off and its
+// RO pin floats. GP0's pull-up (inverted when BOARD_AB_SWAPPED) would then
+// read as a ~1 ms break around every reply we send, so the capture input
+// is held at mark for that time.
+void capture_hold_mark(bool on) {
+  if (on) {
+    gpio_set_inover(PIN_DMX_RX, GPIO_OVERRIDE_HIGH);
+  } else {
+    bool inv = g_shared.invert;
+    gpio_set_inover(PIN_DMX_RX, (inv != (BOARD_AB_SWAPPED != 0)) ? GPIO_OVERRIDE_INVERT : GPIO_OVERRIDE_NORMAL);
+  }
 }
 
 static void edge_commit() {
@@ -241,7 +258,7 @@ void capture_poll() {
     g_shared.last_edge_ms = now;
     flushed = false;
   } else if (!flushed && !last_level_high && decoder.packet_open() &&
-             ((txe_responder_listening() && decoder.open_start_code() == 0xCC &&
+             ((txe_responder_listening() && decoder.rdm_last_byte_started() &&
                time_us_64() - last_word_us > 40) ||
               (time_us_64() < txe_listen_until_us() && time_us_64() - last_word_us > listen_flush_us) ||
               (split_us && time_us_64() - last_word_us > split_us))) {
