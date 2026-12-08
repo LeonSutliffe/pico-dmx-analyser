@@ -105,6 +105,10 @@ struct TxShared {
   volatile uint8_t refused;        // 0 ok, 1 line busy, 2 bad config
   volatile uint32_t packets_sent, faults_sent, rdm_replies, rdm_requests;
   volatile uint8_t responder_on, muted, identify;
+  // RDM packets (0xCC, with a break) the capture closed while the responder
+  // was listening, and how many of those were closed too late to answer
+  // (by the 100 ms idle flush or a following break). Written by core 1.
+  volatile uint32_t rdm_seen, rdm_missed;
   // Times (uptime us) when the transmitter holds the line at mark, for the
   // line monitor. Generator: slots 0/1 (packet playing now and the next one).
   // Playback: slots 2..7 in rotation (long marks found in the replayed runs).

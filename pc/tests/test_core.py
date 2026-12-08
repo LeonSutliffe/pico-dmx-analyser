@@ -239,8 +239,10 @@ def test_gen_without_loopback_is_silent():
 
 
 def test_gen_status_layout():
-    g = P.GenStatus(1, 0, 5, 1, 2, 3, 1, 0, 1)
-    assert len(g.encode()) == 21 and P.GenStatus.decode(g.encode()) == g
+    g = P.GenStatus(1, 0, 5, 1, 2, 3, 1, 0, 1, 7, 2)
+    assert len(g.encode()) == 29 and P.GenStatus.decode(g.encode()) == g
+    old = P.GenStatus.decode(g.encode()[:21])     # firmware before 0.5.2
+    assert old.rdm_requests == 3 and old.rdm_seen == -1
 
 
 def test_tx_line_checks():

@@ -520,6 +520,13 @@ class GeneratorTab(QWidget):
                 txt += (f"   |   fake RDM device: {gs.rdm_requests:,} requests, "
                         f"{gs.rdm_replies:,} replies" + (", muted" if gs.muted else "") +
                         (", IDENTIFY on" if gs.identify else ""))
+                if gs.rdm_seen >= 0:
+                    # RDM heard on the line vs handed to the fake device: tells a
+                    # decode problem apart from a hand-over problem on the bench
+                    txt += f"   (RDM heard {gs.rdm_seen:,}"
+                    if gs.rdm_missed:
+                        txt += f", {gs.rdm_missed:,} closed too late"
+                    txt += ")"
             if self.running and not gs.running and self.mode.currentIndex() == 1:
                 self.btn_run.setChecked(False)
         self.status.setText(txt)

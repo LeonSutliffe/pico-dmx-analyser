@@ -286,7 +286,7 @@ flags (only judged from values that have samples):
 - bit6 CM_RANGE: (a_mark + b_mark)/2 outside 700..2600 mV (ground offset, driver on another supply)
 
 ### 0x31 GEN_STATUS (device -> PC, 1 Hz while the generator or responder is on, and after each GEN command)
-`<BBIIIIBBB`, 21 bytes:
+`<BBIIIIBBBII`, 29 bytes (firmware before 0.5.2 sends the first 21):
 | field | type | notes |
 |---|---|---|
 | running | u8 | generator transmitting |
@@ -298,6 +298,8 @@ flags (only judged from values that have samples):
 | responder_on | u8 | |
 | muted | u8 | fake responder is discovery-muted |
 | identify | u8 | IDENTIFY_DEVICE state set by the controller |
+| rdm_seen | u32 | RDM packets (0xCC with a break) the capture closed while the responder was listening (0.5.2) |
+| rdm_missed | u32 | of those, closed too late to hand to the responder (idle flush or next break) (0.5.2) |
 
 The fake responder answers 200 us after the request if delay_us = 0. In mode
 BAD_LENGTH the message length byte is one more than the bytes sent. SUPPORTED_PARAMETERS
