@@ -89,6 +89,44 @@ def test_pause_resume_is_not_a_refresh_gap():
     assert not bad, bad
 
 
+def test_clear_does_not_report_not_decoding():
+    """After Clear the firmware drops the partial packet and waits for the next break,
+    so a LINE sample often arrives before the first packet. That must not be reported
+    as "Signal present but not decoding" (Leon saw it on about 1 in 3 Clears)."""
+    for clear_at in (2.0, 2.05, 2.1, 2.15, 2.2, 2.25):
+        sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+        t, cleared_t = 0.0, None
+        while t < 5.0:
+            sim.advance(0.05)
+            t += 0.05
+            if cleared_t is None and t >= clear_at:
+                an.clear()
+                cleared_t = t
+            for typ, pl in dec.feed(sim.read()):
+                msg = P.decode_message(typ, pl)
+                # firmware resync: no packets for 150 ms after the reset
+                if cleared_t is not None and t - cleared_t < 0.15 and isinstance(msg, P.Packet):
+                    continue
+                an.feed(msg, t)
+            an.tick(t)
+        assert "undecodable" not in an.issues, (clear_at, an.issues["undecodable"])
+        assert an.total_packets > 50
+
+
+def test_not_decoding_still_reported():
+    """Line switching with no packets at all is still flagged, after the grace time."""
+    sim, an, dec = Simulator(faults=False), Analyzer(), P.FrameDecoder()
+    t = 0.0
+    while t < 3.0:
+        sim.advance(0.05)
+        t += 0.05
+        for typ, pl in dec.feed(sim.read()):
+            msg = P.decode_message(typ, pl)
+            if not isinstance(msg, P.Packet):
+                an.feed(msg, t)
+    assert "undecodable" in an.issues
+
+
 def test_faults_detected():
     an = run_sim(30, faults=True)
     keys = set(an.issues)
