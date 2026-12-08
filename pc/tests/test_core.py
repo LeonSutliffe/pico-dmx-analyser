@@ -658,33 +658,78 @@ def test_generator_spreads_sent():
     assert app is not None
 
 
-def test_fake_rdm_enable_applies_at_once():
+def test_rdm_device_tab_start_stop():
     import os
+    import time
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     pytest = __import__("pytest")
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
-    from dmxanalyser.gen_tab import GeneratorTab
+    from dmxanalyser.rdm_tab import RdmDeviceTab
     app = QApplication.instance() or QApplication([])
     sent = []
-    tab = GeneratorTab(sent.append, lambda *_: None)
+    tab = RdmDeviceTab(sent.append, lambda *_: None)
     tab.set_connected(True)
 
-    def rdm_cfgs():
+    def cfgs():
         out = []
         for frame in sent:
             for typ, pl in P.FrameDecoder().feed(frame):
                 if typ == P.CMD_GEN_RDM:
                     out.append(P.RdmResponderConfig.decode(pl))
         return out
-    tab.rdm_on.setChecked(True)          # no Apply press
-    assert [c.enable for c in rdm_cfgs()] == [1]
-    # reconnecting (or a firmware reboot) sends it again
+
+    def status(on, running=0):
+        tab.sent_at = time.monotonic() - 1        # past the settle time
+        tab.show_status(P.GenStatus(running, 0, 0, 0, 0, 0, on, 0, 0))
+
+    tab.btn_on.click()                            # starts at once, no Apply
+    assert [c.enable for c in cfgs()] == [1] and tab.btn_on.text() == "Stop fake device"
+    status(1)
+    sent.clear()
+    tab.btn_on.click()                            # and stops
+    assert [c.enable for c in cfgs()] == [0] and not tab.btn_on.isChecked()
+    status(0)
+    assert not tab.btn_on.isChecked()
+    # can't start while the generator sends; it says why
+    status(0, running=1)
+    assert not tab.btn_on.isEnabled() and "Stop it first" in tab.status.text()
+    status(0, running=0)
+    assert tab.btn_on.isEnabled()
+    # the analyser refused (or rebooted): the button follows the device
+    tab.btn_on.click()
+    status(0)
+    assert not tab.btn_on.isChecked()
+    # reconnect re-sends a running device
+    tab.btn_on.click()
     sent.clear()
     tab.set_connected(False)
     tab.set_connected(True)
-    assert [c.enable for c in rdm_cfgs()] == [1]
+    assert [c.enable for c in cfgs()] == [1]
+    # settings changes while on are sent without Apply
     sent.clear()
-    tab.rdm_on.setChecked(False)
-    assert [c.enable for c in rdm_cfgs()] == [0]
+    tab.addr.setValue(17)
+    tab.debounce.timeout.emit()
+    assert cfgs() and cfgs()[-1].start_address == 17 and cfgs()[-1].enable == 1
     assert app is not None
+
+
+def test_simulator_one_transceiver():
+    from dmxanalyser.simulator import Simulator
+    sim = Simulator()
+
+    def msgs():
+        return [P.decode_message(t, pl) for t, pl in P.FrameDecoder().feed(sim.read())]
+    sim.write(P.cmd_gen_rdm(P.RdmResponderConfig(enable=1)))
+    assert [m.responder_on for m in msgs() if isinstance(m, P.GenStatus)] == [1]
+    sim.write(P.cmd_gen_config(P.GenConfig(run=1)))
+    st = [m for m in msgs() if isinstance(m, P.GenStatus)]
+    assert st and st[-1].refused == 4 and not st[-1].running
+    sim.write(P.cmd_gen_rdm(P.RdmResponderConfig(enable=0)))
+    sim.write(P.cmd_gen_config(P.GenConfig(run=1)))
+    st = [m for m in msgs() if isinstance(m, P.GenStatus)]
+    assert st[-1].running and st[-1].refused == 0
+    sim.write(P.cmd_gen_rdm(P.RdmResponderConfig(enable=1)))
+    out = msgs()
+    assert [m.responder_on for m in out if isinstance(m, P.GenStatus)] == [0]
+    assert any(isinstance(m, P.Log) and "refused" in m.text for m in out)

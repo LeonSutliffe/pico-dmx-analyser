@@ -1,5 +1,5 @@
-"""Generator tab: make the analyser transmit DMX with chosen faults, and act as a
-misbehaving RDM device, to test other testers and fixtures."""
+"""Generator tab: make the analyser transmit DMX with chosen faults, to test other
+testers and fixtures. (The fake RDM device has its own tab, rdm_tab.py.)"""
 from __future__ import annotations
 
 import math
@@ -7,7 +7,7 @@ import math
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGridLayout, QGroupBox,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QTableWidget,
+    QHBoxLayout, QHeaderView, QLabel, QPushButton, QSlider, QSpinBox, QTableWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -74,8 +74,8 @@ class GeneratorTab(QWidget):
                       "never to a line that already has a controller (unless you are deliberately "
                       "testing two sources, which needs 'Allow on a busy line'). While sending, the "
                       "analyser can't listen to the line (one RS-485 chip does both), so the other "
-                      "tabs go quiet; progress shows here. The fake RDM device only works while the "
-                      "generator is stopped.")
+                      "tabs go quiet; progress shows here. It can't send while the fake RDM device "
+                      "(RDM device tab) is on.")
         warn.setWordWrap(True)
         warn.setStyleSheet("color: #b36b00")
         root.addWidget(warn)
@@ -219,38 +219,8 @@ class GeneratorTab(QWidget):
         self._pattern_changed()
         grid.addWidget(g, 1, 1)
 
-        # fake RDM device
-        g = QGroupBox("Fake RDM device (responds to an RDM controller on the line)")
-        f = QFormLayout(g)
-        self.rdm_on = QCheckBox("Enabled")
-        f.addRow(self.rdm_on)
-        self.rdm_uid = QLineEdit("7A70:00000099")
-        self.rdm_uid.setInputMask("HHHH:HHHHHHHH")
-        f.addRow("UID", self.rdm_uid)
-        self.rdm_label = QLineEdit("Analyser test device")
-        self.rdm_label.setMaxLength(32)
-        f.addRow("Label", self.rdm_label)
-        self.rdm_addr = spin(1, 512, 1)
-        f.addRow("DMX address", self.rdm_addr)
-        self.rdm_fp = spin(1, 512, 8)
-        f.addRow("Footprint", self.rdm_fp)
-        self.rdm_mode = QComboBox()
-        self.rdm_mode.addItems(P.RDM_MODES)
-        f.addRow("Behaviour", self.rdm_mode)
-        self.rdm_delay = spin(0, 10_000, 300, 50, "µs")
-        self.rdm_delay.setToolTip("Reply delay. Spec: 176-2000 µs. Use 'Late reply' with >2000.")
-        f.addRow("Reply delay", self.rdm_delay)
-        self.btn_rdm = QPushButton("Apply changes")
-        self.btn_rdm.clicked.connect(self._apply_rdm)
-        # Ticking 'Enabled' takes effect at once (it used to need Apply too,
-        # so the fake device could look on while the analyser had it off).
-        self.rdm_on.toggled.connect(self._apply_rdm)
-        f.addRow(self.btn_rdm)
-        grid.addWidget(g, 0, 2, 2, 1)
-
         grid.setColumnStretch(0, 1)
         grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(2, 1)
 
         for w in (self.rate, self.slots, self.brk, self.mab, self.bit, self.gap, self.jitter,
                   self.sc, self.every, self.fslot, self.fparam):
@@ -267,8 +237,6 @@ class GeneratorTab(QWidget):
 
     def set_connected(self, on: bool):
         self.setEnabled(on)
-        if on and self.rdm_on.isChecked():
-            self._apply_rdm()   # the analyser starts with the fake device off
         if not on:
             self.btn_run.blockSignals(True)
             self.btn_run.setChecked(False)
@@ -389,19 +357,6 @@ class GeneratorTab(QWidget):
     def _apply(self):
         self.send(P.cmd_gen_config(self.config()))
 
-    def _apply_rdm(self):
-        try:
-            uid = int(self.rdm_uid.text().replace(":", ""), 16)
-        except ValueError:
-            uid = 0x7A70_00000099
-        cfg = P.RdmResponderConfig(
-            enable=int(self.rdm_on.isChecked()), uid=uid, start_address=self.rdm_addr.value(),
-            footprint=self.rdm_fp.value(), mode=self.rdm_mode.currentIndex(),
-            delay_us=self.rdm_delay.value(), label=self.rdm_label.text())
-        self.send(P.cmd_gen_rdm(cfg))
-        self.log(f"Fake RDM device {'on' if cfg.enable else 'off'}: {self.rdm_uid.text()}, "
-                 f"{P.RDM_MODES[cfg.mode]}")
-
     def _levels(self) -> bytes:
         p = self.pattern.currentIndex()
         lvl = self.level.value()
@@ -511,24 +466,21 @@ class GeneratorTab(QWidget):
             txt = "Refused: playback is running (stop it in Playback first)"
             if self.running:
                 self.btn_run.setChecked(False)
+        elif gs.refused == 4:
+            txt = "Refused: the fake RDM device is on (stop it in the RDM device tab first)"
+            if self.running:
+                self.btn_run.setChecked(False)
         elif gs.refused == 2:
             txt = "Refused: the analyser rejected these settings"
         else:
             txt = (f"{'Sending' if gs.running else 'Stopped'}   packets {gs.packets_sent:,}   "
                    f"faults {gs.faults_sent:,}")
-            if gs.responder_on:
-                txt += (f"   |   fake RDM device: {gs.rdm_requests:,} requests, "
-                        f"{gs.rdm_replies:,} replies" + (", muted" if gs.muted else "") +
-                        (", IDENTIFY on" if gs.identify else ""))
-                if gs.rdm_seen >= 0:
-                    # RDM heard on the line vs handed to the fake device: tells a
-                    # decode problem apart from a hand-over problem on the bench
-                    txt += f"   (RDM heard {gs.rdm_seen:,}"
-                    if gs.rdm_missed:
-                        txt += f", {gs.rdm_missed:,} closed too late"
-                    txt += ")"
+            if gs.responder_on and not self.running:
+                txt = "The fake RDM device is on (RDM device tab). Stop it to send DMX."
             if self.running and not gs.running and self.mode.currentIndex() == 1:
                 self.btn_run.setChecked(False)
+        # one transceiver: no sending while the fake RDM device listens
+        self.btn_run.setEnabled(self.running or not gs.responder_on)
         self.status.setText(txt)
 
 

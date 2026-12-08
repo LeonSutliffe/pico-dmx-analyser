@@ -179,8 +179,11 @@ responder and SEND_RDM raise EN only for their own packet and listen the rest of
 the time; each packet they send is echoed as a PACKET with flags bit15 TX_OWN
 (seq = 0xFFFFFFFF, timing fields are the nominal values sent).
 
-The generator and the fake responder don't run at the same time: the responder
-only answers while the generator is stopped. SEND_RDM is refused (LOG) while the
+The generator and the fake responder don't run at the same time (one
+transceiver). From 0.5.2 the firmware enforces it both ways: GEN_RDM with enable
+while the generator or playback runs is stored with enable = 0 (LOG, and GEN_STATUS
+shows responder_on = 0), and GEN_CONFIG run / PLAY_CTRL start while the responder
+is on are refused (refused = 4, play state 4). SEND_RDM is refused (LOG) while the
 generator runs.
 
 Safety: if the line has had traffic in the last 1.5 s that was not ours, GEN_CONFIG
@@ -290,7 +293,7 @@ flags (only judged from values that have samples):
 | field | type | notes |
 |---|---|---|
 | running | u8 | generator transmitting |
-| refused | u8 | result of the last GEN_CONFIG: 0 ok, 1 line busy, 2 bad config, 3 playback is running |
+| refused | u8 | result of the last GEN_CONFIG: 0 ok, 1 line busy, 2 bad config, 3 playback is running, 4 fake RDM device is on (0.5.2) |
 | packets_sent | u32 | generator packets sent (dropped ones not counted) |
 | faults_sent | u32 | packets with the fault applied (DROP included) |
 | rdm_replies | u32 | sent by the fake responder |
@@ -322,7 +325,7 @@ Playback, the generator and the fake responder don't run at the same time.
 `<BIIIIH`, 19 bytes:
 | field | type | notes |
 |---|---|---|
-| state | u8 | 0 idle, 1 buffering, 2 playing, 3 paused, 4 refused (line busy) |
+| state | u8 | 0 idle, 1 buffering, 2 playing, 3 paused, 4 refused (line busy, or the fake RDM device is on: see the LOG) |
 | fifo_free_runs | u32 | entries free in the FIFO |
 | fifo_used_runs | u32 | |
 | runs_played | u32 | |

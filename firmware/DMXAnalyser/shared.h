@@ -93,6 +93,7 @@ struct TxShared {
   volatile bool cfg_pending;
   GenConfig cfg;
   volatile bool resp_pending;
+  volatile bool resp_refused;     // last GEN_RDM enable refused: generator or playback running
   RdmResponderConfig resp;
   volatile bool send_pending;      // SEND_RDM or SEND_FRAME
   bool send_raw;                   // SEND_FRAME: use `frame`

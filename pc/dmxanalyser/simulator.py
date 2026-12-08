@@ -112,9 +112,13 @@ class Simulator:
                 self.packets = self.framing = 0
                 self._status()
             elif typ == P.CMD_GEN_CONFIG and len(pl) >= 44:
-                self.gen = P.GenConfig.decode(pl)
-                self.gen_left = self.gen.count
-                self._gen_status()
+                g = P.GenConfig.decode(pl)
+                if g.run & 0x7F and self.gen_rdm.enable:   # firmware 0.5.2: one transceiver
+                    self._gen_status(refused=4)
+                else:
+                    self.gen = g
+                    self.gen_left = self.gen.count
+                    self._gen_status()
             elif typ == P.CMD_GEN_LEVELS and len(pl) >= 2:
                 off = struct.unpack_from("<H", pl)[0]
                 vals = pl[2:]
@@ -122,6 +126,10 @@ class Simulator:
                 del self.gen_levels[513:]
             elif typ == P.CMD_GEN_RDM and len(pl) >= 48:
                 self.gen_rdm = P.RdmResponderConfig.decode(pl)
+                if self.gen_rdm.enable and (self.gen.run & 0x7F or self.play_state in (1, 2, 3)):
+                    self.gen_rdm.enable = 0                  # refused while sending
+                    self.out += P.encode_message(P.Log("fake RDM device refused: stop the generator, "
+                                                       "console or playback first"))
                 self.rdm_step = 0
                 self._gen_status()
             elif typ == P.CMD_PLAY_RUNS and len(pl) >= 2:
@@ -406,9 +414,9 @@ class Simulator:
                 self.play_under += 1
         self.t_ns = step_end
 
-    def _gen_status(self):
+    def _gen_status(self, refused=0):
         g = self.gen
-        self.out += P.encode_message(P.GenStatus(1 if g.run & 0x7F else 0, 0, self.gen_sent,
+        self.out += P.encode_message(P.GenStatus(1 if g.run & 0x7F else 0, refused, self.gen_sent,
                                                  self.gen_faults, self.rdm_replies,
                                                  self.rdm_replies, self.gen_rdm.enable, 0, 0))
 

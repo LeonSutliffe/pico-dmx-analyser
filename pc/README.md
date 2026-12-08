@@ -74,11 +74,19 @@ The Generator tab turns the analyser into a DMX source for testing other testers
 fixtures: set refresh rate, slots, break, MAB, bit time, inter-slot gap, stop bits, jitter and
 start code (with presets), inject one fault type every N packets (framing error, glitch,
 dropped packet, bad break/MAB, slot gap, break in data, alternate start code, slot count
-change, channel corruption, bit rate), choose channel levels or a moving pattern, and run a
-fake RDM device that can reply late, with a bad checksum, NACK everything, not reply, etc.
+change, channel corruption, bit rate) and choose channel levels or a moving pattern.
 The analyser refuses to transmit on a line that already has a controller unless
 "Allow on a busy line" is ticked. Electrical faults (dead line, ground offset, noise) can't
 be generated.
+
+### RDM device
+Emulation > RDM device makes the analyser pretend to be an RDM fixture for a controller on
+the line: discovery, mute, DEVICE_INFO, labels, DMX address and identify, with faults (late
+reply, bad checksum, NACK everything, no reply, wrong transaction number, bad length, ignore
+mute). Start/Stop takes effect at once and setting changes apply while it runs. The
+analyser has one RS-485 chip, so the fake device and the Generator / Console / Playback
+can't run together: each refuses to start while the other is on (firmware 0.5.2 enforces it
+too) and says why.
 
 **Spreads** (Channel levels > Pattern > Spreads): add rows of start address, end address,
 start value and end value. Each spread sets its channels in a straight line from the start

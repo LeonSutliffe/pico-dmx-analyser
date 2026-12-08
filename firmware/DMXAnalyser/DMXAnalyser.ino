@@ -308,6 +308,7 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       wait_core1(g_tx.cfg_pending);
       if (g_tx.refused == 1) proto_log("generator refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
       else if (g_tx.refused == 2) proto_log("generator refused: bad config");
+      else if (g_tx.refused == 4) proto_log("generator refused: the fake RDM device is on");
       send_gen_status();
       break;
     case CMD_GEN_LEVELS:
@@ -324,7 +325,8 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       if (p[0] == 0) { play_esc = 0; }
       g_play.cmd_pending = true;
       wait_core1(g_play.cmd_pending);
-      if (g_play.state == 4) proto_log("playback refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
+      if (g_play.state == 4 && g_tx.responder_on) proto_log("playback refused: the fake RDM device is on");
+      else if (g_play.state == 4) proto_log("playback refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
       send_play_status();
       break;
     case CMD_GEN_RDM:
@@ -332,6 +334,7 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       memcpy(&g_tx.resp, p, sizeof(RdmResponderConfig));
       g_tx.resp_pending = true;
       wait_core1(g_tx.resp_pending);
+      if (g_tx.resp_refused) proto_log("fake RDM device refused: stop the generator, console or playback first");
       send_gen_status();
       break;
     default:

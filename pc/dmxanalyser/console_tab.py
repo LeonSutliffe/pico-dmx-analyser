@@ -327,5 +327,8 @@ class ConsoleTab(QWidget):
         elif gs.refused == 3:
             self.status.setText("Refused: playback is running")
             self.btn_live.setChecked(False)
+        elif gs.refused == 4:
+            self.status.setText("Refused: the fake RDM device is on (stop it in the RDM device tab)")
+            self.btn_live.setChecked(False)
         else:
             self.status.setText(f"Sending, {gs.packets_sent:,} packets")
