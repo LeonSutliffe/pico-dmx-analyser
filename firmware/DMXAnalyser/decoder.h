@@ -106,6 +106,12 @@ public:
   uint64_t now_ticks() const { return now_; }
   // Start code of the packet being received, or -1
   int open_start_code() const { return (pkt_open_ && pkt_.h.slot_count) ? pkt_.slots[0] : -1; }
+  // True when the packet being received is an RDM message whose last byte
+  // (per the message length in its header) has started. Only then may a
+  // short mark be taken as the end of the request: a mark inside a packet
+  // can last a whole byte time (a 0xFF slot, 10 bits high) plus any
+  // inter-slot gap the controller leaves.
+  bool rdm_last_byte_started() const;
   void set_now_ticks(uint64_t t) { now_ = t; }  // align the timeline with uptime
   uint64_t ticks_to_ns(uint64_t t) const;
   DecoderStats stats;

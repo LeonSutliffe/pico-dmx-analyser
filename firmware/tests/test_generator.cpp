@@ -157,6 +157,66 @@ int main() {
   CHECK(out.send && r.muted, "mute");
   q = mkreq(all, 0x10, 0x0001, {0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}); r.handle(q.data(), q.size(), out);
   CHECK(!out.send, "muted: no DUB reply");
+  // Discovery through the decoder, the way capture.cpp feeds the responder.
+  // A DUB request is full of 0xFF slots (broadcast destination, upper bound),
+  // each one 10 bits at mark. With a 1 us inter-slot gap that is >40 us of
+  // mark inside the request, which the old fast flush (any open 0xCC packet
+  // after 40 us of mark) took as the end of the request: the request was cut
+  // up and never answered.
+  {
+    r.configure(rc);   // fresh UID state
+    RdmResponderConfig rc2 = rc; rc2.enable = 0; r.configure(rc2); r.configure(rc);   // unmute
+    q = mkreq(all, 0x10, 0x0001, {0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF});
+    for (int variant = 0; variant < 2; variant++) {
+      got.clear();
+      TxRunBuf tx; tx.begin(words, 20000, HZ);
+      TxPacketSpec p; p.slots = q.data(); p.n = q.size(); p.break_ns = 184000; p.mab_ns = 49000;
+      p.interslot_ns = variant == 0 ? 1000 : 0; p.bit_ps = variant == 0 ? 4000000 : 3999000;
+      tx.add_ns(true, 1000000);
+      tx_build_packet(tx, p);
+      tx.add_ns(true, 1000000);   // the controller lets go: mark
+      tx.finish();
+      int old_cut = 0, new_cut = 0;
+      for (uint32_t i = 0; i + 1 < tx.n; i++) {
+        bool h = TxRunBuf::word_level(words[i]); uint32_t t = TxRunBuf::word_ticks(words[i]);
+        if (h && t > 40u * 150u && d.packet_open()) {   // capture.cpp would see >40 us of mark here
+          if (d.open_start_code() == 0xCC) old_cut++;
+          if (d.rdm_last_byte_started()) new_cut++;
+        }
+        d.feed(h, t);
+      }
+      if (variant == 0) CHECK(old_cut > 0, "test should reproduce the early flush (%d)", old_cut);
+      CHECK(new_cut == 0, "DUB request flushed early %d times (variant %d)", new_cut, variant);
+      CHECK(d.rdm_last_byte_started(), "last byte of the DUB request has started (variant %d)", variant);
+      d.flush(true);   // the fast flush, 40 us into the final mark
+      CHECK(got.size() >= 1, "DUB request delivered");
+      if (got.size()) {
+        const Packet &pk = got.back();
+        CHECK(pk.h.slot_count == q.size() && (pk.h.flags & PF_RDM_CS_OK), "DUB request whole: %u slots, flags %04x",
+              pk.h.slot_count, pk.h.flags);
+        r.handle(pk.slots, pk.h.stored_slots, out);
+        CHECK(out.send && out.no_break && out.n == 24, "DUB answered (variant %d)", variant);
+      }
+    }
+    // An edge right after the request (driver turn-off glitch) completes the
+    // last slot before any flush: the decoder closes it on the RDM length,
+    // and capture.cpp must still pass it on (PF_END_RDM_LEN).
+    got.clear();
+    TxRunBuf tx; tx.begin(words, 20000, HZ);
+    TxPacketSpec p; p.slots = q.data(); p.n = q.size(); p.break_ns = 184000; p.mab_ns = 49000;
+    tx.add_ns(true, 1000000);
+    tx_build_packet(tx, p);
+    tx.add_ns(true, 20000);
+    tx.add_ns(false, 300);       // glitch
+    tx.add_ns(true, 1000000);
+    tx.finish();
+    for (uint32_t i = 0; i + 1 < tx.n; i++) d.feed(TxRunBuf::word_level(words[i]), TxRunBuf::word_ticks(words[i]));
+    d.flush(true);
+    bool seen = false;
+    for (auto &pk : got)
+      if (pk.h.slot_count == q.size() && (pk.h.flags & PF_END_RDM_LEN) && (pk.h.flags & PF_RDM_CS_OK)) seen = true;
+    CHECK(seen, "request closed on its RDM length after a trailing glitch");
+  }
   rc.mode = RM_BAD_CHECKSUM; r.configure(rc);
   q = mkreq(uid, 0x20, 0x00F0, {}); r.handle(q.data(), q.size(), out);
   uint16_t s = 0; for (int i = 0; i < out.n - 2; i++) s += out.data[i];

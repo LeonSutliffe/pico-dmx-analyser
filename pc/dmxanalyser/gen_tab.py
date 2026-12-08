@@ -240,8 +240,11 @@ class GeneratorTab(QWidget):
         self.rdm_delay = spin(0, 10_000, 300, 50, "µs")
         self.rdm_delay.setToolTip("Reply delay. Spec: 176-2000 µs. Use 'Late reply' with >2000.")
         f.addRow("Reply delay", self.rdm_delay)
-        self.btn_rdm = QPushButton("Apply")
+        self.btn_rdm = QPushButton("Apply changes")
         self.btn_rdm.clicked.connect(self._apply_rdm)
+        # Ticking 'Enabled' takes effect at once (it used to need Apply too,
+        # so the fake device could look on while the analyser had it off).
+        self.rdm_on.toggled.connect(self._apply_rdm)
         f.addRow(self.btn_rdm)
         grid.addWidget(g, 0, 2, 2, 1)
 
@@ -264,6 +267,8 @@ class GeneratorTab(QWidget):
 
     def set_connected(self, on: bool):
         self.setEnabled(on)
+        if on and self.rdm_on.isChecked():
+            self._apply_rdm()   # the analyser starts with the fake device off
         if not on:
             self.btn_run.blockSignals(True)
             self.btn_run.setChecked(False)

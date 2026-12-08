@@ -654,3 +654,35 @@ def test_generator_spreads_sent():
     assert len(tab.spreads()) == 2 and "overlaps" not in tab.spread_msg.text()
     tab.btn_run.setChecked(False)
     assert app is not None
+
+
+def test_fake_rdm_enable_applies_at_once():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest = __import__("pytest")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from dmxanalyser.gen_tab import GeneratorTab
+    app = QApplication.instance() or QApplication([])
+    sent = []
+    tab = GeneratorTab(sent.append, lambda *_: None)
+    tab.set_connected(True)
+
+    def rdm_cfgs():
+        out = []
+        for frame in sent:
+            for typ, pl in P.FrameDecoder().feed(frame):
+                if typ == P.CMD_GEN_RDM:
+                    out.append(P.RdmResponderConfig.decode(pl))
+        return out
+    tab.rdm_on.setChecked(True)          # no Apply press
+    assert [c.enable for c in rdm_cfgs()] == [1]
+    # reconnecting (or a firmware reboot) sends it again
+    sent.clear()
+    tab.set_connected(False)
+    tab.set_connected(True)
+    assert [c.enable for c in rdm_cfgs()] == [1]
+    sent.clear()
+    tab.rdm_on.setChecked(False)
+    assert [c.enable for c in rdm_cfgs()] == [0]
+    assert app is not None

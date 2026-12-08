@@ -1,6 +1,6 @@
 # DMX analyser firmware (RP2350-Zero, rev K board)
 
-Version 0.5.0. Analyser, plus a DMX fault generator / live console, a fake RDM
+Version 0.5.1. Analyser, plus a DMX fault generator / live console, a fake RDM
 responder, playback of recordings and tools for investigating other protocols. It only transmits when the PC app
 asks it to.
 
@@ -40,6 +40,10 @@ asks it to.
 - **Fake RDM responder:** answers discovery, mute/un-mute, DEVICE_INFO, labels,
   start address and identify, with fault modes: late reply, bad checksum, no
   reply, NACK everything, wrong transaction number, wrong length, ignore mute.
+  It only answers while the generator and playback are stopped. A request is
+  handed over 40 us after its last byte (per the RDM length) has started, or
+  as soon as an edge completes that byte. While a reply goes out the capture
+  input is held at mark, so the floating receiver doesn't show up as a break.
 - **SEND_RDM:** the PC can send any RDM packet (including broken ones) and see
   the reply.
 - The RS-485 module has one EN pin, so the analyser can't listen while it is
