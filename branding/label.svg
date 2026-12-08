@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 24" width="70mm" height="24mm">
   <title>Breakline enclosure label 70x24 mm</title>
   <rect x="0.25" y="0.25" width="69.5" height="23.5" rx="2.5" fill="#111827" stroke="#334155" stroke-width="0.25"/>
-  <path d="M4.5 9.5H6V15.5H11.5V9.5H13.3V15.5H16V9.5H19.2" fill="none" stroke="#22D3EE" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M4.5 7.5H6V11.3H11.5V7.5H13.3V11.3H16V7.5H19.2" fill="none" stroke="#22D3EE" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M4.5 16.5H6V12.7H11.5V16.5H13.3V12.7H16V16.5H19.2" fill="none" stroke="#22D3EE" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
   <text x="23" y="13.2" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="7" font-weight="700" fill="#F8FAFC">Breakline</text>
   <text x="23.2" y="18" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="2.7" font-weight="500" letter-spacing="0.35" fill="#94A3B8">DMX512 · RDM ANALYSER</text>
 </svg>

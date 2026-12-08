@@ -3,7 +3,7 @@
 Working name: **Breakline** (not adopted yet; nothing in the app or repo is renamed).
 Tagline: *Every break, every slot, every reply.* Descriptor: *DMX512 · RDM analyser*.
 
-The mark is a DMX trace: idle, the long break, the mark after break, then the start of the start code.
+The mark is a DMX packet start (idle, the long break, the mark after break, the start code) shown as the pair DMX really sends: Data+ on top and its mirror, Data−, below.
 
 | File | Use |
 |---|---|

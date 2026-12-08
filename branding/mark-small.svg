@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
   <title>Breakline mark (small)</title>
   <rect width="16" height="16" rx="3" fill="#111827"/>
-  <path d="M2 5H3.5V11H8.5V5H10V11H12V5H14" fill="none" stroke="#22D3EE" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M2 3H3.5V6.5H8.5V3H10V6.5H12V3H14" fill="none" stroke="#22D3EE" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M2 13H3.5V9.5H8.5V13H10V9.5H12V13H14" fill="none" stroke="#22D3EE" stroke-width="1.25" stroke-linejoin="round" stroke-linecap="round"/>
 </svg>

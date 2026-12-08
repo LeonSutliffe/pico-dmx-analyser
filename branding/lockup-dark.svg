@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 64" width="300" height="64">
   <title>Breakline lockup (dark backgrounds)</title>
   <rect width="64" height="64" rx="14" fill="#111827"/>
-  <path d="M8 23H13V42H30V23H36V42H45V23H56" fill="none" stroke="#22D3EE" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8 14H13V28H30V14H36V28H45V14H56" fill="none" stroke="#22D3EE" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M8 50H13V36H30V50H36V36H45V50H56" fill="none" stroke="#22D3EE" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
   <text x="80" y="36" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="32" font-weight="700" letter-spacing="-0.5" fill="#F8FAFC">Breakline</text>
   <text x="81" y="55" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="500" letter-spacing="1.6" fill="#94A3B8">DMX512 · RDM ANALYSER</text>
 </svg>
