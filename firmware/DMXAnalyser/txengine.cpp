@@ -406,7 +406,9 @@ static void play_poll() {
           pstate = PS_PLAYING;
           play_resume();
         } else if (state == ST_IDLE) {
-          if (!force && g_shared.edge_seen && millis() - g_shared.last_edge_ms < 1500) {
+          if (resp.enabled()) {
+            pstate = PS_REFUSED;   // the fake RDM device is on (core 0 logs why)
+          } else if (!force && g_shared.edge_seen && millis() - g_shared.last_edge_ms < 1500) {
             pstate = PS_REFUSED;
           } else {
             state = ST_PLAY;
@@ -527,6 +529,7 @@ void txe_poll() {
     uint8_t run = c.run & 0x7F;
     bool force = c.run & 0x80;
     if (!why && run && state == ST_PLAY) why = 3;   // playback is using the line
+    if (!why && run && state == ST_IDLE && resp.enabled()) why = 4;   // the fake RDM device needs the line to listen
     if (!why && run && state == ST_IDLE && !force && g_shared.edge_seen &&
         millis() - g_shared.last_edge_ms < 1500)
       why = 1;   // someone else is sending on this line
@@ -543,6 +546,10 @@ void txe_poll() {
   if (g_tx.resp_pending) {
     RdmResponderConfig rc;
     memcpy(&rc, (const void *)&g_tx.resp, sizeof(rc));
+    // One transceiver: the fake device can only listen and answer while
+    // nothing else is transmitting.
+    g_tx.resp_refused = rc.enable && state != ST_IDLE;
+    if (g_tx.resp_refused) rc.enable = 0;
     resp.configure(rc);
     publish();
     g_tx.resp_pending = false;

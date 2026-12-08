@@ -112,11 +112,13 @@ static void send_gen_status() {
     uint8_t running, refused;
     uint32_t packets_sent, faults_sent, rdm_replies, rdm_requests;
     uint8_t responder_on, muted, identify;
+    uint32_t rdm_seen, rdm_missed;
   } m;
   m.running = g_tx.running; m.refused = g_tx.refused;
   m.packets_sent = g_tx.packets_sent; m.faults_sent = g_tx.faults_sent;
   m.rdm_replies = g_tx.rdm_replies; m.rdm_requests = g_tx.rdm_requests;
   m.responder_on = g_tx.responder_on; m.muted = g_tx.muted; m.identify = g_tx.identify;
+  m.rdm_seen = g_tx.rdm_seen; m.rdm_missed = g_tx.rdm_missed;
   proto_send(MSG_GEN_STATUS, &m, sizeof(m));
   last_gen_status_ms = millis();
 }
@@ -306,6 +308,7 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       wait_core1(g_tx.cfg_pending);
       if (g_tx.refused == 1) proto_log("generator refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
       else if (g_tx.refused == 2) proto_log("generator refused: bad config");
+      else if (g_tx.refused == 4) proto_log("generator refused: the fake RDM device is on");
       send_gen_status();
       break;
     case CMD_GEN_LEVELS:
@@ -322,7 +325,8 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       if (p[0] == 0) { play_esc = 0; }
       g_play.cmd_pending = true;
       wait_core1(g_play.cmd_pending);
-      if (g_play.state == 4) proto_log("playback refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
+      if (g_play.state == 4 && g_tx.responder_on) proto_log("playback refused: the fake RDM device is on");
+      else if (g_play.state == 4) proto_log("playback refused: line busy (other traffic in the last 1.5 s, set FORCE to override)");
       send_play_status();
       break;
     case CMD_GEN_RDM:
@@ -330,6 +334,7 @@ static void on_command(uint8_t type, const uint8_t *p, size_t n) {
       memcpy(&g_tx.resp, p, sizeof(RdmResponderConfig));
       g_tx.resp_pending = true;
       wait_core1(g_tx.resp_pending);
+      if (g_tx.resp_refused) proto_log("fake RDM device refused: stop the generator, console or playback first");
       send_gen_status();
       break;
     default:

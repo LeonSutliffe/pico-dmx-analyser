@@ -32,6 +32,7 @@ from . import firmware as FW
 from .firmware_dialog import FirmwareDialog
 from .standards_tab import StandardsTab
 from .gen_tab import GeneratorTab, LinePanel
+from .rdm_tab import RdmDeviceTab
 from .widgets import ChannelGrid
 
 SEV_COLOR = {A.ERROR: QColor(220, 60, 60), A.WARNING: QColor(230, 160, 30),
@@ -229,6 +230,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.investigate_tab, "Investigate")
         self.tabs.addTab(self._tab_log(), "Log")
         self.gen_tab = GeneratorTab(self._send, self.log)
+        self.rdm_tab = RdmDeviceTab(self._send, self.log)
         self.play_tab = PlaybackTab(self._send, self.log, self._tick_hz)
         self.line_panel = LinePanel()
         self.emu = QSplitter(Qt.Horizontal)
@@ -237,6 +239,7 @@ class MainWindow(QMainWindow):
         self.emu_tabs.addTab(self.console_tab, "Console")
         self.emu_tabs.addTab(self.gen_tab, "Generator")
         self.emu_tabs.addTab(self.play_tab, "Playback")
+        self.emu_tabs.addTab(self.rdm_tab, "RDM device")
         self.emu.addWidget(self.emu_tabs)
         self.emu.addWidget(self.line_panel)
         self.emu.setSizes([1050, 350])
@@ -563,6 +566,7 @@ class MainWindow(QMainWindow):
             c.blockSignals(False)
             c.setEnabled(True)
         self.gen_tab.set_connected(True)
+        self.rdm_tab.set_connected(True)
         self.play_tab.set_connected(True)
         self.logic_tab.set_connected(True)
         self.console_tab.set_connected(True)
@@ -584,6 +588,7 @@ class MainWindow(QMainWindow):
             self.auto_connect = False     # the user pressed Disconnect: stay off
             self.reconnect_port = None
         self.gen_tab.set_connected(False)
+        self.rdm_tab.set_connected(False)
         self.play_tab.set_connected(False)
         self.logic_tab.set_connected(False)
         self.console_tab.set_connected(False)
@@ -748,6 +753,7 @@ class MainWindow(QMainWindow):
                 self.log(f"Analyser: {msg.board}, firmware {'.'.join(map(str, msg.fw_version))}, "
                          f"protocol v{msg.proto_version}")
                 self.gen_tab.set_supported(bool(msg.caps & P.CAP_GENERATOR))
+                self.rdm_tab.set_supported(bool(msg.caps & P.CAP_GENERATOR))
                 self.play_tab.set_supported(bool(msg.caps & P.CAP_PLAYBACK))
                 self.investigate_tab.caps = msg.caps
                 self.logic_tab.set_caps(msg.caps)
@@ -767,8 +773,11 @@ class MainWindow(QMainWindow):
             elif isinstance(msg, P.GenStatus):
                 self.gen_tab.show_status(msg)
                 self.console_tab.show_status(msg)
+                self.rdm_tab.show_status(msg)
+                self.play_tab.rdm_on = bool(msg.responder_on)
             elif isinstance(msg, P.PlayStatus):
                 self.play_tab.show_status(msg)
+                self.rdm_tab.show_play_status(msg)
             self.an.feed(msg, t)
         if not self.paused:
             self.an.tick(time.time())

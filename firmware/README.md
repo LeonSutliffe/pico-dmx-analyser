@@ -1,6 +1,6 @@
 # DMX analyser firmware (RP2350-Zero, rev K board)
 
-Version 0.5.1. Analyser, plus a DMX fault generator / live console, a fake RDM
+Version 0.5.2. Analyser, plus a DMX fault generator / live console, a fake RDM
 responder, playback of recordings and tools for investigating other protocols. It only transmits when the PC app
 asks it to.
 

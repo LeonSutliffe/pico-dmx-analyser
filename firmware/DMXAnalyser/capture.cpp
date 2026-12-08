@@ -90,6 +90,11 @@ static void on_packet(const Packet &p, void *) {
   // by the fast flush below, but any edge after its last byte (the
   // controller switching its driver off, noise) completes the last slot
   // first, and the decoder then closes the packet on its RDM length.
+  bool rdm = !(p.h.flags & (PF_NO_BREAK | PF_TX_OWN)) && p.h.stored_slots && p.slots[0] == 0xCC;
+  if (rdm && txe_responder_listening()) {
+    g_tx.rdm_seen = g_tx.rdm_seen + 1;
+    if (!in_fast_flush && !(p.h.flags & PF_END_RDM_LEN)) g_tx.rdm_missed = g_tx.rdm_missed + 1;
+  }
   if (in_fast_flush || (p.h.flags & PF_END_RDM_LEN)) txe_on_request(p, last_word_us);
 }
 

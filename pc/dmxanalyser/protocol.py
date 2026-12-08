@@ -502,19 +502,25 @@ class GenStatus:
     responder_on: int = 0
     muted: int = 0
     identify: int = 0
+    rdm_seen: int = -1        # -1: firmware before 0.5.2 doesn't report it
+    rdm_missed: int = -1
 
-    FMT = "<BBIIIIBBB"
+    FMT = "<BBIIIIBBBII"
+    FMT_V1 = "<BBIIIIBBB"
 
     @classmethod
     def decode(cls, p: bytes) -> "GenStatus":
-        if len(p) < struct.calcsize(cls.FMT):      # early draft layout
-            return cls(*struct.unpack_from("<BBIII", p))
-        return cls(*struct.unpack_from(cls.FMT, p))
+        if len(p) >= struct.calcsize(cls.FMT):
+            return cls(*struct.unpack_from(cls.FMT, p))
+        if len(p) >= struct.calcsize(cls.FMT_V1):
+            return cls(*struct.unpack_from(cls.FMT_V1, p))
+        return cls(*struct.unpack_from("<BBIII", p))   # early draft layout
 
     def encode(self) -> bytes:
         return struct.pack(self.FMT, self.running, self.refused, self.packets_sent,
                            self.faults_sent, self.rdm_replies, self.rdm_requests,
-                           self.responder_on, self.muted, self.identify)
+                           self.responder_on, self.muted, self.identify,
+                           max(self.rdm_seen, 0), max(self.rdm_missed, 0))
 
 
 TXL_AB_SHORT = 1 << 0

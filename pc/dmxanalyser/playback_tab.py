@@ -262,8 +262,12 @@ class PlaybackTab(QWidget):
         self.status = st
         self.sent_at_status = self.sent_runs
         if st.state == 4:
-            self.stop("Refused: another controller is on the line (tick 'Allow on a busy line')",
-                      send=False)
+            if getattr(self, "rdm_on", False):
+                self.stop("Refused: the fake RDM device is on (stop it in the RDM device tab)",
+                          send=False)
+            else:
+                self.stop("Refused: another controller is on the line (tick 'Allow on a busy line')",
+                          send=False)
             return
         if self.state == "draining" and st.fifo_used == 0:
             self.stop("Finished")
