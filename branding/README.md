@@ -15,8 +15,8 @@ The mark is a DMX packet start (idle, the long break, the mark after break, the 
 | `icon-256.png` | Same as PNG |
 | `label.svg` | 70 x 24 mm enclosure label, print at 100% |
 
-Colours: Ink `#111827`, Trace cyan `#22D3EE`, Deep cyan `#0891B2` (on light), Paper `#F8FAFC`, Slate `#475569`, Mist `#94A3B8`.
-Cyan is never a status colour; the app keeps red / amber / blue for error / warning / info.
+Colours: Ink `#111827`, Trace cyan `#22D3EE`, Deep cyan `#0891B2` (on light), Signal magenta `#E879F9` (Data− trace), Deep magenta `#C026D3` (on light), Paper `#F8FAFC`, Slate `#475569`, Mist `#94A3B8`.
+Cyan and magenta are never status colours; the app keeps red / amber / blue for error / warning / info.
 
 Type: Inter (names, headings, text), JetBrains Mono (timings and hex in docs). Both OFL. The lockups and label use SVG text with Inter, falling back to Segoe UI / Arial.
 
