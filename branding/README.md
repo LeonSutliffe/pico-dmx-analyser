@@ -1,7 +1,6 @@
 # Branding
 
-Working name: **Breakline** (not adopted yet; nothing in the app or repo is renamed).
-Tagline: *Every break, every slot, every reply.* Descriptor: *DMX512 · RDM analyser*.
+Name: **Advanced DMX Analyser** (Leon, 2026-12-09). Descriptor: *DMX512 · RDM · USB*. Tagline (optional): *Every break, every slot, every reply.*
 
 The mark is a DMX packet start (idle, the long break, the mark after break, the start code) shown as the pair DMX really sends: Data+ on top and its mirror, Data−, below.
 
@@ -20,7 +19,11 @@ Cyan and magenta are never status colours; the app keeps red / amber / blue for 
 
 Type: Inter (names, headings, text), JetBrains Mono (timings and hex in docs). Both OFL. The lockups and label use SVG text with Inter, falling back to Segoe UI / Arial.
 
-Where it would go once a name is chosen:
-- App and taskbar icon: copy `icon.ico` to `pc/dmxanalyser/icon.ico` (`app.py` already loads it if present).
-- Exe icon: `icon='../branding/icon.ico'` in `pc/DMXAnalyser.spec` (currently `icon=None`).
-- README header: `<picture>` with `lockup-dark.svg` for dark theme, `lockup-light.svg` otherwise.
+Where it is used:
+- App window and taskbar icon: `pc/dmxanalyser/icon.ico` (a copy of `icon.ico`; re-copy if the icon changes), loaded by `app.py`.
+- Exe icon and bundled window icon: `pc/DMXAnalyser.spec`.
+- Window title and app name: `app.py`.
+- Repo README header: `<picture>` with `lockup-dark.svg` / `lockup-light.svg`.
+- Enclosure: `label.svg` (70 x 24 mm, print at 100%).
+
+The exe and firmware file names (`DMXAnalyser.exe`, `DMXAnalyser.uf2`) are unchanged so the build, releases and firmware updater keep working.

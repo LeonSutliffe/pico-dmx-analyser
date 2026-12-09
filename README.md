@@ -1,4 +1,11 @@
-# Pico DMX analyser
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="branding/lockup-dark.svg">
+    <img src="branding/lockup-light.svg" alt="Advanced DMX Analyser" width="410">
+  </picture>
+</p>
+
+# Advanced DMX Analyser
 
 USB DMX512 / RDM analyser built on a Waveshare RP2350-Zero, plus a portable Windows app.
 
@@ -6,6 +13,7 @@ USB DMX512 / RDM analyser built on a Waveshare RP2350-Zero, plus a portable Wind
 - `pc/` – Windows desktop app (Python + Qt), built to a single portable `DMXAnalyser.exe`
 - `protocol/USB_PROTOCOL.md` – the USB protocol shared by both
 - `hardware/` – schematic, stripboard layout and BOM
+- `branding/` – logo, icon and enclosure label
 
 ## Getting the app
 Every push builds `DMXAnalyser.exe` on GitHub Actions. Open the **Actions** tab, pick the

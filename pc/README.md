@@ -1,4 +1,4 @@
-# DMX Analyser – PC app
+# Advanced DMX Analyser – PC app
 
 Portable Windows app for the RP2350 DMX/RDM analyser. No installer: it is a single
 `DMXAnalyser.exe` you can keep on a USB stick.
