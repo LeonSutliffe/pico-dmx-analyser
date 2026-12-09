@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 64" width="300" height="64">
-  <title>Breakline lockup (dark backgrounds)</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 410 64" width="410" height="64">
+  <title>Advanced DMX Analyser lockup (dark backgrounds)</title>
   <rect width="64" height="64" rx="14" fill="#111827"/>
   <path d="M8 14H13V28H30V14H36V28H45V14H56" fill="none" stroke="#22D3EE" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
   <path d="M8 50H13V36H30V50H36V36H45V50H56" fill="none" stroke="#E879F9" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-  <text x="80" y="36" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="32" font-weight="700" letter-spacing="-0.5" fill="#F8FAFC">Breakline</text>
-  <text x="81" y="55" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="12.5" font-weight="500" letter-spacing="1.6" fill="#94A3B8">DMX512 · RDM ANALYSER</text>
+  <text x="78" y="35" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="27" font-weight="700" letter-spacing="-0.4" fill="#F8FAFC">Advanced DMX Analyser</text>
+  <text x="79" y="55" font-family="Inter, 'Segoe UI', Arial, sans-serif" font-size="12" font-weight="500" letter-spacing="1.6" fill="#94A3B8">DMX512 · RDM · USB</text>
 </svg>

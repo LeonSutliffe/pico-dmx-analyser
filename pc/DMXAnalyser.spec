@@ -14,7 +14,8 @@ a = Analysis(
     ["run.py"],
     pathex=[os.path.abspath(".")],
     # Firmware packed in by CI (DMXAnalyser.uf2 + firmware-version.txt) for one-click update
-    datas=[(f, "firmware") for f in glob.glob("dmxanalyser/firmware/*")],
+    datas=[(f, "firmware") for f in glob.glob("dmxanalyser/firmware/*")]
+          + [("dmxanalyser/icon.ico", ".")],  # window icon, loaded from _MEIPASS by app.py
     hiddenimports=["serial.tools.list_ports_windows"],
     excludes=EXCLUDES,
     noarchive=False,
@@ -25,5 +26,5 @@ exe = EXE(
     name="DMXAnalyser",
     console=False,
     upx=False,
-    icon=None,
+    icon="dmxanalyser/icon.ico",  # exe icon (copy of branding/icon.ico)
 )

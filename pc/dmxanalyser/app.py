@@ -102,7 +102,7 @@ def judge(v, lim):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"DMX Analyser {__version__}")
+        self.setWindowTitle(f"Advanced DMX Analyser {__version__}")
         self.resize(1400, 860)
         self.an = A.Analyzer()
         self.source = None
@@ -1163,7 +1163,7 @@ def main():
         QApplication.setHighDpiScaleFactorRoundingPolicy(
             Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
-    app.setApplicationName("DMX Analyser")
+    app.setApplicationName("Advanced DMX Analyser")
     app.setStyle("Fusion")
     icon_path = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(__file__)), "icon.ico")
     if os.path.exists(icon_path):
